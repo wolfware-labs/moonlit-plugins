@@ -16,9 +16,38 @@ plugins:
       filesystem: read-write
 ```
 
+See [Environment](#environment) for the variables an install or a build can need.
+
 `pack` writes a tarball and `push` writes a scoped `.npmrc` (removed afterwards) under the working directory, hence `filesystem: read-write`.
 
 Released independently; see the [releases](https://github.com/wolfware-labs/moonlit-plugins/releases?q=nodejs-v) for versions.
+
+## Environment
+
+Moonlit 5 starts `npm` with a cleared environment: a small baseline (on Unix: `PATH`, `HOME`, `TMPDIR`, `LANG`, `TZ`, `USER`, `LOGNAME`, `LC_*`) plus the host variables whose names `permissions.env` lists. Grant the narrowest names you need, not wide patterns: a grant also lets the plugin itself read the variable.
+
+A program the plugin runs is a native process with the user's own access. The plugin's filesystem and network permissions do not limit it, so grant `exec` only to programs you trust with that.
+
+The `directory` input of `install`, `run-script`, `build`, `pack` and `test` must stay inside the working directory; Moonlit 5 refuses a program started anywhere else.
+
+`push` sets no variable: its token goes in through a `--userconfig` file, not the environment. Grant a name only when your npm setup reads it. A project `.npmrc` takes precedence over that file, so when it sets the same registry's token from `${NAME}`, `push` needs `NAME` granted too:
+
+| Variable | Grant it when |
+| --- | --- |
+| `NPM_TOKEN` | a `.npmrc` in the project interpolates `${NPM_TOKEN}`. Any other `${NAME}` in an `.npmrc` needs `NAME` granted too. |
+| `NODE_AUTH_TOKEN`, `NPM_CONFIG_USERCONFIG` | `actions/setup-node` wrote the registry login: it writes an `.npmrc` that reads `${NODE_AUTH_TOKEN}` and points `NPM_CONFIG_USERCONFIG` at it. |
+| `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` | the network needs a proxy. npm also reads their lower-case forms. |
+
+A granted variable reaches every npm command this plugin entry runs, including the install scripts of your dependencies. Grant a token that can only read packages, and give `push` its publish token through the `token` input (`config: token: $(NPM_TOKEN)`), which reaches npm only through the `--userconfig` file. A token line for the same registry in a project `.npmrc` overrides the `token` input, so with such a line either grant the variable it names or remove the line.
+
+Example for a private registry with a token in `.npmrc`:
+
+```yaml
+    permissions:
+      exec: ["npm"]
+      filesystem: read-write
+      env: ["NPM_TOKEN"]
+```
 
 ## Build
 
