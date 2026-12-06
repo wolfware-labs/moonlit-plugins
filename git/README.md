@@ -32,7 +32,7 @@ A program the plugin runs is a native process with the user's own access. The pl
 | `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>`, `GIT_CONFIG_VALUE_<n>` | the CI passes git settings through the environment. List every numbered name you use. |
 | `GNUPGHOME` | `tag` signs with GnuPG and the key ring is not under `$HOME/.gnupg`. |
 | `GH_TOKEN` or `GITHUB_TOKEN` | a `gh` credential helper supplies the HTTPS password. `gh` reads either name; grant the one your CI sets. |
-| `https_proxy` (or `HTTPS_PROXY`), `http_proxy`, `NO_PROXY`, `GIT_SSL_CAINFO` | the network needs a proxy, or a certificate authority file that git does not find on its own. Git picks the proxy variable by the remote's scheme: `https_proxy` for `https://` remotes, `http_proxy` (lower case only) for `http://` ones. |
+| `https_proxy` (or `HTTPS_PROXY`), `http_proxy`, `all_proxy` (or `ALL_PROXY`), `no_proxy` (or `NO_PROXY`), `GIT_SSL_CAINFO` | the network needs a proxy, or a certificate authority file that git does not find on its own. Git picks the proxy variable by the remote's scheme: `https_proxy` for `https://` remotes, `http_proxy` (lower case only) for `http://` ones. `all_proxy` is the fallback for both, and `no_proxy` lists hosts that bypass the proxy. Grant only the names your network uses. |
 
 Example for a CI that pushes over SSH with an agent:
 
