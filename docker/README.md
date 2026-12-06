@@ -14,12 +14,46 @@ plugins:
     url: "oci://registry.moonlit.rs/wolfware/docker:0.1.0"
     permissions:
       exec: ["docker"]
-      env: ["MOONLIT_DOCKER_BUILDX_BUILDER"]
 ```
 
-`env` is needed only for the `MOONLIT_DOCKER_BUILDX_BUILDER` fallback used by `build-and-push`.
+A plain `login`, `setup-buildx`, `build-and-push` and `deploy` need nothing more. See [Environment](#environment) for the variables a remote daemon, a TLS host or a compose file can need.
 
 Released independently; see the [releases](https://github.com/wolfware-labs/moonlit-plugins/releases?q=docker-v) for versions.
+
+## Environment
+
+Moonlit 5 starts `docker` with a cleared environment: a small baseline (on Unix: `PATH`, `HOME`, `TMPDIR`, `LANG`, `TZ`, `USER`, `LOGNAME`, `LC_*`) plus the host variables whose names `permissions.env` lists. The plugin may set a variable on `docker` only when `permissions.env` covers its name; otherwise the whole command is refused. Grant the narrowest names you need, not wide patterns: a grant also lets the plugin itself read the variable.
+
+A program the plugin runs is a native process with the user's own access. The plugin's filesystem and network permissions do not limit it, so grant `exec` only to programs you trust with that.
+
+`deploy` passes `host` as `docker -H <host> compose ...`, so it sets no `DOCKER_HOST` variable and a plain deploy needs no grant. A `DOCKER_HOST` key in `environment` is refused, in any letter case, because `host` already names the target. Variables named `PATH`, `LD_*`, `DYLD_*`, `GCONV_PATH` or `LOCPATH` are refused even when granted.
+
+Build side (`login`, `setup-buildx`, `build-and-push`). They set no variable on `docker`. `docker` reads all but the last from the host when you grant them, and `build-and-push` itself reads the last:
+
+| Variable | Grant it when |
+| --- | --- |
+| `DOCKER_HOST` | the CI daemon is remote (for example docker-in-docker). It does not move `deploy`, because `-H` wins. |
+| `DOCKER_TLS_VERIFY`, `DOCKER_CERT_PATH` | that daemon uses TLS. |
+| `DOCKER_CONFIG` | the client configuration is not under `$HOME/.docker`. |
+| `SSH_AUTH_SOCK` | `DOCKER_HOST`, the `endpoint` of `setup-buildx` (an address or a Docker context name), or the Docker context in use reaches the daemon over `ssh://` and the key is in an SSH agent. |
+| `MOONLIT_DOCKER_BUILDX_BUILDER` | `build-and-push` should fall back to this builder name. |
+
+Deploy side (`deploy`):
+
+| Variable | Grant it when |
+| --- | --- |
+| `SSH_AUTH_SOCK` | `host` is an `ssh://` address and the key is in an SSH agent. |
+| `DOCKER_TLS_VERIFY`, `DOCKER_CERT_PATH` | `host` is a TLS address. |
+| `DOCKER_CONFIG` | the target needs a client configuration outside `$HOME/.docker`. |
+| each key of `environment` | always: every key is set on `docker compose`, which uses it to fill in the compose file's `${VAR}` references. |
+
+Example for a deploy over SSH that fills in `${TAG}`:
+
+```yaml
+    permissions:
+      exec: ["docker"]
+      env: ["SSH_AUTH_SOCK", "TAG"]
+```
 
 ## Build
 
@@ -53,8 +87,10 @@ Requires: `rustup target add wasm32-wasip2`. Verify with
 - **`deploy` is compose-only; swarm is a stub** — `service` being set is treated as a
   swarm deployment and fails immediately with `"Swarm deploys are not supported yet."`
   before any process is spawned; only the `docker compose` path is implemented for MVP.
+  `host` is passed as `docker -H <host> compose ...`, not through `DOCKER_HOST`.
   `environment` entries are exported as process environment variables on the spawned
-  `docker compose` command alongside `DOCKER_HOST` (set from `host`), so they are
-  visible to the compose file's variable substitution. `image` is accepted in
+  `docker compose` command, so they are visible to the compose file's variable
+  substitution; each key needs a `permissions.env` grant, and a `DOCKER_HOST` key is
+  refused. `image` is accepted in
   `DeployInput` but is inert in MVP — it is not referenced by `execute`; matching
   images to services is left to the compose file itself.
