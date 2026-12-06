@@ -36,7 +36,7 @@ The `directory` input of `install`, `run-script`, `build`, `pack` and `test` mus
 | --- | --- |
 | `NPM_TOKEN` | a `.npmrc` in the project interpolates `${NPM_TOKEN}`. Any other `${NAME}` in an `.npmrc` needs `NAME` granted too. |
 | `NODE_AUTH_TOKEN`, `NPM_CONFIG_USERCONFIG` | `actions/setup-node` wrote the registry login: it writes an `.npmrc` that reads `${NODE_AUTH_TOKEN}` and points `NPM_CONFIG_USERCONFIG` at it. |
-| `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` | the network needs a proxy. npm also reads their lower-case forms. |
+| `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` | the network needs a proxy. npm also reads their lower-case forms (`http_proxy`, `https_proxy`, `no_proxy`); a grant matches the exact name, so grant the spelling your host sets. |
 
 A granted variable reaches every npm command this plugin entry runs, including the install scripts of your dependencies. Grant a token that can only read packages, and give `push` its publish token through the `token` input (`config: token: $(NPM_TOKEN)`), which reaches npm only through the `--userconfig` file. A token line for the same registry in a project `.npmrc` overrides the `token` input, so with such a line either grant the variable it names or remove the line.
 
