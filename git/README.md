@@ -13,9 +13,34 @@ plugins:
       exec: ["git"]
 ```
 
-The plugin spawns only `git`.
+The plugin spawns only `git`. See [Environment](#environment) for the variables a push, a tag or a commit identity can need.
 
 Released independently; see the [releases](https://github.com/wolfware-labs/moonlit-plugins/releases?q=git-v) for versions.
+
+## Environment
+
+Moonlit 5 starts `git` with a cleared environment: a small baseline (on Unix: `PATH`, `HOME`, `TMPDIR`, `LANG`, `TZ`, `USER`, `LOGNAME`, `LC_*`) plus the host variables whose names `permissions.env` lists. Git still reads `$HOME/.gitconfig`, so settings kept there need no grant. Grant the narrowest names you need, not wide patterns: a grant also lets the plugin itself read the variable.
+
+A program the plugin runs is a native process with the user's own access. The plugin's filesystem and network permissions do not limit it, so grant `exec` only to programs you trust with that.
+
+| Variable | Grant it when |
+| --- | --- |
+| `SSH_AUTH_SOCK` | `push` uses an SSH remote and the key is in an SSH agent, or `tag` signs with an SSH key held by the agent. |
+| `GIT_ASKPASS` | `push` over HTTPS gets its password from an askpass program. |
+| `GIT_SSH_COMMAND` | `push` must use a specific `ssh` command. |
+| `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, `GIT_COMMITTER_EMAIL` | the identity comes from the environment, not from git config (`tag` needs one to create an annotated tag). |
+| `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>`, `GIT_CONFIG_VALUE_<n>` | the CI passes git settings through the environment. List every numbered name you use. |
+| `GNUPGHOME` | `tag` signs with GnuPG and the key ring is not under `$HOME/.gnupg`. |
+| `GH_TOKEN` | a `gh` credential helper supplies the HTTPS password. |
+| `HTTPS_PROXY`, `NO_PROXY`, `GIT_SSL_CAINFO` | the network needs a proxy, or a certificate authority file that git does not find on its own. |
+
+Example for a CI that pushes over SSH with an agent:
+
+```yaml
+    permissions:
+      exec: ["git"]
+      env: ["SSH_AUTH_SOCK"]
+```
 
 ## Build
 
