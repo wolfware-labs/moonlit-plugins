@@ -35,6 +35,7 @@ Build side (`login`, `setup-buildx`, `build-and-push`). They set no variable on 
 | `DOCKER_HOST` | the CI daemon is remote (for example docker-in-docker). It does not move `deploy`, because `-H` wins. |
 | `DOCKER_TLS_VERIFY`, `DOCKER_CERT_PATH` | that daemon uses TLS. |
 | `DOCKER_CONFIG` | the client configuration is not under `$HOME/.docker`. |
+| `DOCKER_CONTEXT` | the build commands should use a Docker context other than the one saved in the client configuration. The context store is read from `$HOME/.docker`, or from `DOCKER_CONFIG` when you grant it. A granted `DOCKER_HOST` wins over it. It does not move `deploy`, because `-H` wins. |
 | `SSH_AUTH_SOCK` | `DOCKER_HOST`, the `endpoint` of `setup-buildx` (an address or a Docker context name), or the Docker context in use reaches the daemon over `ssh://` and the key is in an SSH agent. |
 | `MOONLIT_DOCKER_BUILDX_BUILDER` | `build-and-push` should fall back to this builder name. |
 
