@@ -28,7 +28,7 @@ The CLI reads registry credentials from files under `$HOME` (`.docker/config.jso
 
 | Variable | Grant it when |
 | --- | --- |
-| `MOONLIT_HOME` | the CLI's home directory, and the credentials in it, are not under `$HOME`. |
+| `MOONLIT_HOME` | you set it to any path, including one under `$HOME`: the CLI then reads its home directory, and the credentials in it, from there. |
 | `MOONLIT_CACHE_DIR`, `XDG_CACHE_HOME` | the CLI's cache is not in the default cache directory. |
 | `CARGO_HOME`, `RUSTUP_HOME`, `RUSTUP_TOOLCHAIN` | the `cargo` that `moonlit plugin build` starts keeps its files, or picks its toolchain, outside the defaults. |
 | `HTTPS_PROXY`, `NO_PROXY` | cargo or the registry push needs a proxy. |
