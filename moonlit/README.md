@@ -14,9 +14,26 @@ plugins:
       filesystem: read-write
 ```
 
-`run-modules` and `publish-plugin` spawn the `moonlit` CLI. `publish-plugin` stamps `Cargo.toml` and builds into the working directory, hence `filesystem: read-write`.
+`run-modules` and `publish-plugin` spawn the `moonlit` CLI. See [Environment](#environment) for the variables `publish-plugin` can need. `publish-plugin` stamps `Cargo.toml` and builds into the working directory, hence `filesystem: read-write`.
 
 Released independently; see the [releases](https://github.com/wolfware-labs/moonlit-plugins/releases?q=moonlit-v) for versions.
+
+## Environment
+
+Moonlit 5 starts the `moonlit` CLI with a cleared environment: a small baseline (on Unix: `PATH`, `HOME`, `TMPDIR`, `LANG`, `TZ`, `USER`, `LOGNAME`, `LC_*`) plus the host variables whose names `permissions.env` lists. The plugin may set a variable on the CLI only when `permissions.env` covers its name. Grant the narrowest names you need, not wide patterns: a grant also lets the plugin itself read the variable.
+
+A program the plugin runs is a native process with the user's own access. The plugin's filesystem and network permissions do not limit it, so grant `exec` only to programs you trust with that.
+
+The CLI reads registry credentials from files under `$HOME` (`.docker/config.json`, `.config/moonlit/credentials.toml`), and `publish-plugin` sets no variable, so a default setup needs no grant. Grant a name only when it changes where something lives:
+
+| Variable | Grant it when |
+| --- | --- |
+| `MOONLIT_HOME` | the CLI's home directory, and the credentials in it, are not under `$HOME`. |
+| `MOONLIT_CACHE_DIR`, `XDG_CACHE_HOME` | the CLI's cache is not in the default cache directory. |
+| `CARGO_HOME`, `RUSTUP_HOME`, `RUSTUP_TOOLCHAIN` | the `cargo` that `moonlit plugin build` starts keeps its files, or picks its toolchain, outside the defaults. |
+| `HTTPS_PROXY`, `NO_PROXY` | cargo or the registry push needs a proxy. |
+
+`run-modules` is not covered here: it runs `moonlit run -w`, which CLI 3.0.0 removed, so it cannot run with the current CLI whatever you grant.
 
 ## Config
 
