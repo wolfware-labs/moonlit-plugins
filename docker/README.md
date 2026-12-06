@@ -51,9 +51,22 @@ Deploy side (`deploy`):
 Example for a deploy over SSH that fills in `${TAG}`:
 
 ```yaml
+plugins:
+  - name: docker
+    url: "oci://registry.moonlit.rs/wolfware/docker:0.1.0"
     permissions:
       exec: ["docker"]
       env: ["SSH_AUTH_SOCK", "TAG"]
+stages:
+  release:
+    - name: deploy
+      run: docker.deploy
+      config:
+        image: img
+        host: ssh://deploy@example.com
+        composeFile: compose.yml
+        environment:
+          TAG: v1.2.0
 ```
 
 ## Build
