@@ -88,6 +88,9 @@ jobs:
           disable_search: true
           use_oidc: true
           fail_ci_if_error: true
+          # Codecov CLI version. Dependabot does not track this input, so
+          # bump it by hand.
+          version: v11.3.2
 
   deny:
     name: cargo-deny
