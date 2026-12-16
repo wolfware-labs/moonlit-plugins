@@ -106,10 +106,25 @@ jobs:
         with:
           command: check
 
+  workflow-audit:
+    name: workflow-audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      ZIZMOR: zizmor==1.32.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Audit the workflows and the Dependabot config with zizmor
+        run: pipx run --spec "$ZIZMOR" zizmor --offline --strict-collection --collect=all --format=github .
+
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [check, coverage, deny]
+    needs: [check, coverage, deny, workflow-audit]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
