@@ -6,6 +6,9 @@ targets = ["wasm32-wasip2", "x86_64-unknown-linux-gnu"]
 [advisories]
 version = 2
 yanked = "deny"
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained and has no patched version. Every plugin reaches it through moonlit-pdk 0.1 and semantic-release also uses it directly, so replacing it starts in moonlit-pdk: https://github.com/wolfware-labs/moonlit-plugins/issues/23" },
+]
 
 [licenses]
 version = 2
