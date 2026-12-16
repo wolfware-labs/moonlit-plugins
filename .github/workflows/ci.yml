@@ -64,8 +64,8 @@ jobs:
           name: lcov
           path: lcov.info
 
-  # OIDC instead of a stored token, and a Codecov outage must not fail a PR:
-  # ci-ok does not need this job.
+  # OIDC instead of a stored token. ci-ok does not need this job, so a failed
+  # upload shows here without blocking a merge.
   codecov:
     name: codecov
     needs: coverage
@@ -87,7 +87,7 @@ jobs:
           files: lcov.info
           disable_search: true
           use_oidc: true
-          fail_ci_if_error: false
+          fail_ci_if_error: true
 
   deny:
     name: cargo-deny
