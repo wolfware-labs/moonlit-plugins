@@ -1,6 +1,8 @@
-# Codecov's defaults report only a patch status and no PR comment. This turns on
-# the project status and the comment, so a pull request says what it did to
-# coverage overall rather than only within the lines it touched.
+# Codecov's defaults post a patch status and a PR comment that covers only the
+# patch. This file adds the project status (target auto, 1% threshold) and the
+# project figure in the condensed comment, posted even when coverage does not
+# change, so a pull request says what it did to coverage overall and not only
+# within the lines it touched. The patch status stays at target auto.
 
 coverage:
   status:
@@ -23,3 +25,5 @@ comment:
   # Comment even when coverage is unchanged, so its absence always means
   # something went wrong with the upload rather than "nothing to say".
   require_changes: false
+  # Show the project figure next to the patch figure.
+  hide_project_coverage: false
