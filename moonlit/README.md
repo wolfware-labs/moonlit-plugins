@@ -31,7 +31,7 @@ The CLI reads registry credentials from files under `$HOME` (`.docker/config.jso
 | `MOONLIT_HOME` | you set it to any path, including one under `$HOME`: the CLI then reads its home directory, and the credentials in it, from there. |
 | `MOONLIT_CACHE_DIR`, `XDG_CACHE_HOME` | the CLI's cache is not in the default cache directory. |
 | `CARGO_HOME`, `RUSTUP_HOME`, `RUSTUP_TOOLCHAIN` | the `cargo` that `moonlit plugin build` starts keeps its files, or picks its toolchain, outside the defaults. |
-| `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` | cargo or the registry push needs a proxy. Both also read the lower-case forms (`http_proxy`, `https_proxy`, `no_proxy`). Names match case, so grant the spelling your host sets. |
+| the proxy variables your host sets, such as `HTTPS_PROXY`, `https_proxy` or `NO_PROXY` | cargo or the registry push needs a proxy. Names match case, so grant each one exactly as your host spells it. |
 
 `run-modules` is not covered here: it runs `moonlit run -w`, which CLI 3.0.0 removed, so it cannot run with the current CLI whatever you grant.
 
