@@ -1,6 +1,7 @@
 //! docker plugin driven through the real engine host — tool-free contract paths only
 //! (each fails before spawning `docker`), so no docker binary is needed and the run is
-//! deterministic. Covers: login blank credentials, deploy swarm unsupported.
+//! deterministic. Covers: login blank credentials, deploy swarm unsupported, deploy
+//! `DOCKER_HOST` environment key refused.
 
 use std::sync::Arc;
 
@@ -80,6 +81,30 @@ async fn deploy_service_is_swarm_unsupported() {
     assert_eq!(
         r.error_message.as_deref(),
         Some("Swarm deploys are not supported yet.")
+    );
+}
+
+#[tokio::test]
+async fn deploy_environment_docker_host_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = instance(dir.path(), serde_json::json!({})).await;
+    let r = p
+        .execute(
+            "deploy",
+            ctx(dir.path(), "deploy"),
+            &serde_json::json!({
+                "image": "img",
+                "host": "ssh://h",
+                "composeFile": "c.yml",
+                "environment": { "DOCKER_HOST": "ssh://other" }
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(!r.successful);
+    assert_eq!(
+        r.error_message.as_deref(),
+        Some("The environment key 'DOCKER_HOST' is not allowed: set host instead.")
     );
 }
 

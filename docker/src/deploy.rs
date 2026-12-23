@@ -1,4 +1,4 @@
-//! `docker compose up` over `DOCKER_HOST` — the compose deploy path. Swarm
+//! `docker -H <host> compose up`: the compose deploy path. Swarm
 //! (`service`) is an explicit unsupported stub for MVP.
 
 use crate::docker::{docker, fail};
@@ -11,13 +11,14 @@ use std::collections::BTreeMap;
 pub struct DeployInput {
     /// Image reference to deploy. Required.
     pub image: String,
-    /// Target `DOCKER_HOST` to deploy to (e.g. "ssh://user@host"). Required.
+    /// Docker host to deploy to, passed as `docker -H <host>` (e.g. "ssh://user@host"). Required.
     pub host: String,
     /// Compose file to bring up. Defaults to "docker-compose.yml".
     pub compose_file: Option<String>,
     /// Swarm service name. Reserved; the swarm path is not supported in this release.
     pub service: Option<String>,
-    /// Environment variables passed to the compose deployment, as key/value pairs.
+    /// Environment variables passed to the compose deployment, as key/value pairs. Each key
+    /// must be covered by the plugin's `permissions.env`. `DOCKER_HOST` is refused: use `host`.
     pub environment: BTreeMap<String, String>,
     /// Pull the image on the target host before starting. Defaults to true.
     pub pull: bool,
@@ -70,7 +71,21 @@ impl Middleware for Deploy {
                 )
             }
         };
+        // The host goes on the command line, not in DOCKER_HOST: a plugin may set a
+        // variable on a child only when its `permissions.env` covers the name, and the
+        // flag needs no grant. `-H` wins over a DOCKER_HOST the child inherits.
+        if let Some(key) = input
+            .environment
+            .keys()
+            .find(|k| k.eq_ignore_ascii_case("DOCKER_HOST"))
+        {
+            return MiddlewareResult::failure(format!(
+                "The environment key '{key}' is not allowed: set host instead."
+            ));
+        }
         let mut c = docker(ctx)
+            .arg("-H")
+            .arg(input.host.as_str())
             .arg("compose")
             .arg("-f")
             .arg(compose_file)
@@ -79,10 +94,10 @@ impl Middleware for Deploy {
         if input.pull {
             c = c.arg("--pull").arg("always");
         }
+        // Each key is set on the child, so `permissions.env` must cover it.
         for (k, v) in &input.environment {
             c = c.env(k, v);
         }
-        c = c.env("DOCKER_HOST", &input.host);
         match c.stream(LineHandler::severity()) {
             Ok(o) if o.success() => MiddlewareResult::ok(NoOutput {}),
             Ok(o) => fail("deploy with docker compose", o.exit_code),
@@ -149,8 +164,8 @@ mod tests {
     }
 
     #[test]
-    fn host_config_wins_over_environment_docker_host() {
-        let host = MockHost::new().with_process_result(0, vec![]);
+    fn environment_docker_host_is_refused_before_spawn() {
+        let host = MockHost::new();
         let mut environment = BTreeMap::new();
         environment.insert("DOCKER_HOST".into(), "ssh://evil".into());
         let cfg = DeployInput {
@@ -159,19 +174,72 @@ mod tests {
             environment,
             ..Default::default()
         };
-        assert!(run(&Deploy, &ctx(&host), cfg).is_success());
-        let cmd = &host.recorded_commands()[0];
-        let last_docker_host = cmd
-            .env
-            .iter()
-            .rev()
-            .find(|(k, _)| k == "DOCKER_HOST")
-            .map(|(_, v)| v.as_str());
-        assert_eq!(last_docker_host, Some("ssh://good"));
+        let w = run(&Deploy, &ctx(&host), cfg).into_wit();
+        assert_eq!(
+            w.error_message.as_deref(),
+            Some("The environment key 'DOCKER_HOST' is not allowed: set host instead.")
+        );
+        assert!(host.recorded_commands().is_empty());
     }
 
     #[test]
-    fn compose_path_sets_docker_host_env_and_pull_always() {
+    fn environment_docker_host_is_refused_whatever_its_case() {
+        let host = MockHost::new();
+        let mut environment = BTreeMap::new();
+        environment.insert("docker_host".into(), "ssh://evil".into());
+        let cfg = DeployInput {
+            host: "ssh://good".into(),
+            compose_file: Some("c.yml".into()),
+            environment,
+            ..Default::default()
+        };
+        let w = run(&Deploy, &ctx(&host), cfg).into_wit();
+        assert_eq!(
+            w.error_message.as_deref(),
+            Some("The environment key 'docker_host' is not allowed: set host instead.")
+        );
+        assert!(host.recorded_commands().is_empty());
+    }
+
+    #[test]
+    fn docker_host_among_other_environment_keys_is_refused() {
+        let host = MockHost::new();
+        let mut environment = BTreeMap::new();
+        environment.insert("APP".into(), "1".into());
+        environment.insert("DOCKER_HOST".into(), "ssh://evil".into());
+        let cfg = DeployInput {
+            host: "ssh://good".into(),
+            compose_file: Some("c.yml".into()),
+            environment,
+            ..Default::default()
+        };
+        let w = run(&Deploy, &ctx(&host), cfg).into_wit();
+        assert_eq!(
+            w.error_message.as_deref(),
+            Some("The environment key 'DOCKER_HOST' is not allowed: set host instead.")
+        );
+        assert!(host.recorded_commands().is_empty());
+    }
+
+    #[test]
+    fn near_named_environment_key_is_not_refused() {
+        let host = MockHost::new().with_process_result(0, vec![]);
+        let mut environment = BTreeMap::new();
+        environment.insert("DOCKER_HOSTS".into(), "x".into());
+        let cfg = DeployInput {
+            host: "ssh://good".into(),
+            compose_file: Some("c.yml".into()),
+            environment,
+            ..Default::default()
+        };
+        assert!(run(&Deploy, &ctx(&host), cfg).is_success());
+        assert!(host.recorded_commands()[0]
+            .env
+            .contains(&("DOCKER_HOSTS".to_string(), "x".to_string())));
+    }
+
+    #[test]
+    fn compose_path_passes_host_as_flag_and_pull_always() {
         let host = MockHost::new().with_process_result(0, vec![]);
         let mut environment = BTreeMap::new();
         environment.insert("TAG".into(), "v1".into());
@@ -187,6 +255,8 @@ mod tests {
         assert_eq!(
             cmd.args,
             vec![
+                "-H",
+                "ssh://user@h",
                 "compose",
                 "-f",
                 "docker-compose.yml",
@@ -199,10 +269,19 @@ mod tests {
             .map(String::from)
             .collect::<Vec<_>>()
         );
-        assert!(cmd
-            .env
-            .contains(&("DOCKER_HOST".to_string(), "ssh://user@h".to_string())));
         assert!(cmd.env.contains(&("TAG".to_string(), "v1".to_string())));
+    }
+
+    #[test]
+    fn plain_deploy_sets_no_environment_variable() {
+        let host = MockHost::new().with_process_result(0, vec![]);
+        let cfg = DeployInput {
+            host: "ssh://h".into(),
+            compose_file: Some("c.yml".into()),
+            ..Default::default()
+        };
+        assert!(run(&Deploy, &ctx(&host), cfg).is_success());
+        assert!(host.recorded_commands()[0].env.is_empty());
     }
 
     #[test]
