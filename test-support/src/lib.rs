@@ -1,78 +1,103 @@
-//! Shared helpers for the plugins' CLI end-to-end tests.
+//! Shared component lookups for the plugins' engine and CLI tests.
 //!
-//! These tests need a built `.wasm` component to hand the moonlit CLI. The
-//! component is a build artifact, so it is not committed - it is read from the
-//! workspace's own `target/wasm32-wasip2/release/`, which is what `cargo build
-//! --target wasm32-wasip2 --release` produces and what CI already runs before
-//! the test step.
+//! The first lookup in each test process asks Cargo to bring the workspace's
+//! WebAssembly components up to date with their sources. All lookups in that
+//! process use the paths Cargo reports for that build.
 
-use std::path::PathBuf;
-use std::process::Command;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 
-/// A `file://` URL to a plugin's built component, building it if absent.
+use serde_json::Value;
+
+/// Returns the `file://` URL of the component Cargo built for `lib`.
 ///
-/// `lib` is the crate's `[lib] name`, which is what the artifact is named -
-/// `slack`, not the package name `moonlit-plugin-slack`.
+/// Use the library name (`slack` for the package `moonlit-plugin-slack`).
+/// The first lookup in this test process builds the current sources and
+/// records the paths Cargo reports.
 ///
-/// Building on demand keeps a bare `cargo test` working for someone who has
-/// not run the wasm build yet. When the artifact is already there - CI, and any
-/// second run locally - this costs one `stat`.
+/// # Panics
+///
+/// Panics if Cargo cannot build the components or reports none for `lib`.
 pub fn component_url(lib: &str) -> String {
-    let path = component_path(lib);
-    if !path.exists() {
-        build(lib);
-    }
-    let path = path.canonicalize().unwrap_or_else(|e| {
-        panic!(
-            "{} was not produced at {}: {e}\n\
-             build it with: cargo build --target wasm32-wasip2 --release",
-            lib,
-            component_path(lib).display()
-        )
-    });
-    format!("file://{}", path.display())
+    format!("file://{}", component_path(lib).display())
 }
 
-/// A plugin's built component as bytes, building it if absent.
+/// Reads the component Cargo built for `lib` from the path it reports.
 ///
-/// The plugin tests used `include_bytes!`, which resolves at compile time and
-/// so required the artifact to be committed. Reading at runtime is what lets
-/// the component stay a build artifact.
+/// The first lookup in this test process builds the current sources and
+/// records the paths Cargo reports.
+///
+/// # Panics
+///
+/// Panics if Cargo cannot build the components, reports none for `lib`,
+/// or the component cannot be read.
 pub fn component_bytes(lib: &str) -> Vec<u8> {
     let path = component_path(lib);
-    if !path.exists() {
-        build(lib);
-    }
-    std::fs::read(&path).unwrap_or_else(|e| panic!("reading {}: {e}", path.display()))
+    std::fs::read(path).unwrap_or_else(|e| panic!("reading {}: {e}", path.display()))
 }
 
-fn component_path(lib: &str) -> PathBuf {
-    // CARGO_TARGET_DIR is respected so this still works under a shared target
-    // directory; the workspace root is two levels up from a member's manifest.
-    let target = std::env::var("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| workspace_root().join("target"));
+fn component_path(lib: &str) -> &'static Path {
+    static COMPONENTS: OnceLock<Result<BTreeMap<String, PathBuf>, String>> = OnceLock::new();
+    let components = COMPONENTS
+        .get_or_init(build)
+        .as_ref()
+        .unwrap_or_else(|e| panic!("{e}"));
+
     // Cargo replaces dashes with underscores in artifact names.
-    target
-        .join("wasm32-wasip2/release")
-        .join(format!("{}.wasm", lib.replace('-', "_")))
+    components.get(&lib.replace('-', "_")).unwrap_or_else(|| {
+        let names = components
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
+        panic!("no component named {lib}; built: {names}")
+    })
 }
 
-fn build(lib: &str) {
-    // The whole workspace, not `-p`: the artifact is named after the crate's
-    // [lib] name while `-p` takes the package name, and the two differ here
-    // (slack.wasm comes from moonlit-plugin-slack). Building everything is
-    // also what CI does, so this path stays consistent with it.
-    let status = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-        .args(["build", "--target", "wasm32-wasip2", "--release"])
+/// Build with `--workspace` so Cargo resolves the same features as the CI
+/// build and can reuse its artifacts. Selecting a package with `-p` would
+/// require its package name, which differs from the library name.
+fn build() -> Result<BTreeMap<String, PathBuf>, String> {
+    let output = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+        .args([
+            "build",
+            "--workspace",
+            "--target",
+            "wasm32-wasip2",
+            "--release",
+            "--message-format=json-render-diagnostics",
+        ])
         .current_dir(workspace_root())
-        .status()
-        .unwrap_or_else(|e| panic!("could not run cargo to build {lib}: {e}"));
-    assert!(
-        status.success(),
-        "building the wasm components failed while looking for {lib}; \
-         is the target installed? rustup target add wasm32-wasip2"
-    );
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|e| format!("could not run cargo to build the components: {e}"))?;
+    if !output.status.success() {
+        return Err("building the components failed; cargo's output is above. \
+             Is the target installed? rustup target add wasm32-wasip2"
+            .to_owned());
+    }
+    Ok(components_in(&String::from_utf8_lossy(&output.stdout)))
+}
+
+fn components_in(messages: &str) -> BTreeMap<String, PathBuf> {
+    messages
+        .lines()
+        .filter_map(|line| {
+            let message: Value = serde_json::from_str(line).ok()?;
+            if message["reason"] != "compiler-artifact" {
+                return None;
+            }
+            let name = message["target"]["name"].as_str()?;
+            let wasm = message["filenames"]
+                .as_array()?
+                .iter()
+                .filter_map(Value::as_str)
+                .find(|file| file.ends_with(".wasm"))?;
+            Some((name.to_owned(), PathBuf::from(wasm)))
+        })
+        .collect()
 }
 
 fn workspace_root() -> PathBuf {
@@ -80,4 +105,33 @@ fn workspace_root() -> PathBuf {
         .parent()
         .expect("test-support has a parent")
         .to_path_buf()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn components_are_the_wasm_files_cargo_names() {
+        let messages = concat!(
+            r#"{"reason":"compiler-artifact","target":{"name":"serde"},"#,
+            r#""filenames":["/t/deps/libserde.rlib","/t/deps/libserde.rmeta"]}"#,
+            "\n",
+            r#"{"reason":"build-script-executed","package_id":"serde"}"#,
+            "\n",
+            r#"{"reason":"compiler-artifact","target":{"name":"semantic_release"},"#,
+            r#""filenames":["/t/release/libsemantic_release.rlib","#,
+            r#""/t/release/semantic_release.wasm"],"fresh":true}"#,
+            "\na line a build script printed\n",
+            r#"{"reason":"build-finished","success":true}"#,
+        );
+
+        assert_eq!(
+            components_in(messages),
+            BTreeMap::from([(
+                "semantic_release".to_owned(),
+                PathBuf::from("/t/release/semantic_release.wasm"),
+            )])
+        );
+    }
 }
