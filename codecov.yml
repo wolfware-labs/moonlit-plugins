@@ -4,6 +4,11 @@
 # change, so a pull request says what it did to coverage overall and not only
 # within the lines it touched. The patch status stays at target auto.
 
+# test-support holds test helpers that ship in no plugin, so its lines stay
+# out of the plugins' coverage.
+ignore:
+  - "test-support"
+
 coverage:
   status:
     # Total coverage, measured against the base commit.

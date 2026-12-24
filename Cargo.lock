@@ -2076,6 +2076,9 @@ dependencies = [
 [[package]]
 name = "moonlit-plugin-test-support"
 version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "normalize-line-endings"
