@@ -42,11 +42,7 @@ jobs:
           version: '2.0.0'
           cache: 'false'
       - name: CLI end-to-end tests
-        run: >
-          cargo test --workspace --features cli-e2e --no-fail-fast
-          --test docker_cli --test dotnet_cli --test git_cli --test github_cli
-          --test gitlab_cli --test moonlit_cli --test nodejs_cli
-          --test semantic_release_cli --test slack_cli
+        run: cargo test --workspace --features cli-e2e --no-fail-fast --test '*_cli'
 
   coverage:
     name: coverage (report only)

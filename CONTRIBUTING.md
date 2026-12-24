@@ -25,7 +25,7 @@ cargo test --workspace
 # Optional: end-to-end tests that drive the real Moonlit CLI
 MOONLIT_BIN=/path/to/moonlit cargo test --workspace --features cli-e2e
 
-# Self-tests of the PR guard
+# Self-tests of the PR guard and the plugin lists (Python 3.11 or later)
 python3 -m unittest discover -s .github/scripts -p 'test_*.py'
 ```
 
