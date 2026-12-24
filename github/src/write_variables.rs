@@ -307,4 +307,25 @@ mod tests {
             "Invalid variable name 'a b' (must match [A-Za-z_][A-Za-z0-9_]*)."
         );
     }
+
+    #[test]
+    fn each_map_is_written_to_its_own_file() {
+        let host = MockHost::new()
+            .with_env("GITHUB_OUTPUT", "/tmp/out")
+            .with_env("GITHUB_ENV", "/tmp/env")
+            .with_process_result(0, vec![]) // output
+            .with_process_result(0, vec![]); // environment
+        let ctx = Context::new(&host, "/w".into(), "s".into());
+        let cfg = WriteVariablesInput {
+            environment: cfg_env(&[("APP_VERSION2", "x=y<<z")]).environment,
+            ..cfg_out(&[("version", "1.2.3")])
+        };
+        assert!(run(&WriteVariables, &ctx, cfg).into_wit().successful);
+        let cmds = host.recorded_commands();
+        assert_eq!(cmds.len(), 2);
+        assert_eq!(cmds[0].args[3], "/tmp/out");
+        assert_eq!(cmds[0].stdin.as_deref(), Some("version=1.2.3\n"));
+        assert_eq!(cmds[1].args[3], "/tmp/env");
+        assert_eq!(cmds[1].stdin.as_deref(), Some("APP_VERSION2=x=y<<z\n"));
+    }
 }

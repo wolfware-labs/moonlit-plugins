@@ -76,6 +76,6 @@ Appends step outputs and environment variables for later steps of the job.
 
 The step fails before it writes anything when a key breaks these rules, when a
 single-line value has a carriage return, or when a multi-line value has a line
-that is only `EOF`.
+that holds only `EOF`, with or without whitespace around it.
 
 Permissions: `exec: ["sh"]`, `env: ["GITHUB_*"]`.
