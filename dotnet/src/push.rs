@@ -136,6 +136,12 @@ mod tests {
             text: text.to_string(),
         }
     }
+    fn out(text: &str) -> OutputChunk {
+        OutputChunk {
+            stream: StdioStream::Stdout,
+            text: text.to_string(),
+        }
+    }
 
     #[test]
     fn pushes_with_the_key_in_the_environment_and_off_the_argv() {
@@ -277,8 +283,51 @@ mod tests {
         let host = MockHost::new().with_process_result(
             1,
             vec![
-                err("warn : No API Key was provided and no API Key could be found for 's'."),
-                err("error: Response status code does not indicate success: 401 (Unauthorized)."),
+                out("warn : No API Key was provided and no API Key could be found for 's'."),
+                out("error: Response status code does not indicate success: 401 (Unauthorized)."),
+            ],
+        );
+        let plugin = DotnetConfig::default();
+        let ctx = ctx_with(&host, d.path(), &plugin);
+        let cfg = PushInput {
+            package: "App.1.0.0.nupkg".into(),
+            source: Some("s".into()),
+            api_key: Some("k".into()),
+        };
+        let w = run(&Push, &ctx, cfg).into_wit();
+        assert_eq!(
+            w.error_message.as_deref(),
+            Some("Failed to push package: dotnet did not read the API key. Pushing needs .NET SDK 10.0.300 or later.")
+        );
+    }
+
+    #[test]
+    fn missing_key_warning_on_a_successful_push_is_not_a_failure() {
+        let d = pkg_dir();
+        let host = MockHost::new().with_process_result(
+            0,
+            vec![out(
+                "warn : No API Key was provided and no API Key could be found for 's'.",
+            )],
+        );
+        let plugin = DotnetConfig::default();
+        let ctx = ctx_with(&host, d.path(), &plugin);
+        let cfg = PushInput {
+            package: "App.1.0.0.nupkg".into(),
+            source: Some("s".into()),
+            api_key: Some("k".into()),
+        };
+        assert!(run(&Push, &ctx, cfg).is_success());
+    }
+
+    #[test]
+    fn missing_key_warning_wins_over_another_error() {
+        let d = pkg_dir();
+        let host = MockHost::new().with_process_result(
+            1,
+            vec![
+                out("warn : No API Key was provided and no API Key could be found for 's'."),
+                out("error: Response status code does not indicate success: 409 (Conflict)."),
             ],
         );
         let plugin = DotnetConfig::default();
