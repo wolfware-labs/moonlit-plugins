@@ -72,6 +72,7 @@ async fn analyze_then_calculate_then_changelog() {
     let a_out: std::collections::HashMap<String, serde_json::Value> =
         a.output.into_iter().collect();
     assert_eq!(a_out["commitCount"], serde_json::json!(2));
+    assert_eq!(a_out["commits"][0]["sha"], "abc1234def");
 
     // calculate-version: falls back to shared commits, feat -> minor bump, newest sha metadata
     let v = p
