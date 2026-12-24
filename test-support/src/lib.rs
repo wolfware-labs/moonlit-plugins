@@ -59,6 +59,10 @@ fn component_path(lib: &str) -> &'static Path {
 /// Build with `--workspace` so Cargo resolves the same features as the CI
 /// build and can reuse its artifacts. Selecting a package with `-p` would
 /// require its package name, which differs from the library name.
+///
+/// The compiler flags and wrappers of the outer run are not for this build:
+/// `cargo llvm-cov` uses them to add coverage instrumentation, and this target
+/// has no profiler runtime.
 fn build() -> Result<BTreeMap<String, PathBuf>, String> {
     let output = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
         .args([
@@ -69,6 +73,11 @@ fn build() -> Result<BTreeMap<String, PathBuf>, String> {
             "--release",
             "--message-format=json-render-diagnostics",
         ])
+        .env_remove("RUSTFLAGS")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .env_remove("CARGO_BUILD_RUSTFLAGS")
+        .env_remove("RUSTC_WRAPPER")
+        .env_remove("RUSTC_WORKSPACE_WRAPPER")
         .current_dir(workspace_root())
         .stderr(Stdio::inherit())
         .output()
