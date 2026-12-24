@@ -77,13 +77,18 @@ impl AnalyzerConfig {
     }
 }
 
-pub fn bumped(v: &Version, bump: VersionBumpType) -> Version {
-    match bump {
-        VersionBumpType::Major => Version::new(v.major + 1, 0, 0),
-        VersionBumpType::Minor => Version::new(v.major, v.minor + 1, 0),
-        VersionBumpType::Patch => Version::new(v.major, v.minor, v.patch + 1),
+pub fn bumped(v: &Version, bump: VersionBumpType) -> Result<Version, String> {
+    let increment = |value: u64, part: &str| {
+        value
+            .checked_add(1)
+            .ok_or_else(|| format!("Cannot increment {part} version in baseVersion '{v}'."))
+    };
+    Ok(match bump {
+        VersionBumpType::Major => Version::new(increment(v.major, "major")?, 0, 0),
+        VersionBumpType::Minor => Version::new(v.major, increment(v.minor, "minor")?, 0),
+        VersionBumpType::Patch => Version::new(v.major, v.minor, increment(v.patch, "patch")?),
         VersionBumpType::None => unreachable!("bumped() is never called with None"),
-    }
+    })
 }
 
 pub fn version_level(v: &Version) -> VersionBumpType {
@@ -96,15 +101,17 @@ pub fn version_level(v: &Version) -> VersionBumpType {
     }
 }
 
-pub fn prerelease_info(v: &Version) -> (String, i64) {
-    if v.pre.is_empty() {
-        return (String::new(), 0);
+fn prerelease_info(v: &Version) -> Option<(&str, &str)> {
+    let mut parts = v.pre.as_str().split('.');
+    Some((parts.next()?, parts.next()?))
+}
+
+fn next_iteration(counter: &str) -> Option<i64> {
+    match counter.parse::<i64>() {
+        Ok(iteration) => iteration.checked_add(1),
+        Err(_) if counter.bytes().all(|b| b.is_ascii_digit()) => None,
+        Err(_) => Some(1),
     }
-    let parts: Vec<&str> = v.pre.as_str().split('.').collect();
-    if parts.len() < 2 {
-        return (String::new(), 0);
-    }
-    (parts[0].to_string(), parts[1].parse::<i64>().unwrap_or(0))
 }
 
 /// The prerelease `<label>.<iteration>`. The error is a complete message that
@@ -138,8 +145,8 @@ pub fn without_metadata(mut v: Version) -> Version {
 
 /// Port of 1.x `SemanticVersionCalculator.CalculateNextVersion`. `suffix == None`
 /// is the stable channel; `Some(label)` is a prerelease channel. Returns `None`
-/// when the commit set implies no bump, and an error when `suffix` is not a valid
-/// prerelease label. Callers guarantee `commits` is non-empty.
+/// when the commit set implies no bump, and an error for an invalid prerelease
+/// label or a version increment that overflows. Callers guarantee `commits` is non-empty.
 pub fn calculate_next(
     base: &Version,
     commits: &[ConventionalCommit],
@@ -152,18 +159,18 @@ pub fn calculate_next(
     }
 
     let next = match suffix {
-        None if base.pre.is_empty() => bumped(base, bump),
+        None if base.pre.is_empty() => bumped(base, bump)?,
         None => without_prerelease(base.clone()),
-        Some(sfx) => {
-            let (label, iteration) = prerelease_info(base);
-            let level = version_level(base);
-            if label == sfx && bump <= level {
+        Some(sfx) => match prerelease_info(base) {
+            Some((label, counter)) if label == sfx && bump <= version_level(base) => {
+                let iteration = next_iteration(counter).ok_or_else(|| {
+                    format!("Cannot increment prerelease counter in baseVersion '{base}'.")
+                })?;
                 let v = Version::new(base.major, base.minor, base.patch);
-                with_prerelease(v, &label, iteration + 1)?
-            } else {
-                with_prerelease(bumped(base, bump), sfx, 1)?
+                with_prerelease(v, label, iteration)?
             }
-        }
+            _ => with_prerelease(bumped(base, bump)?, sfx, 1)?,
+        },
     };
     Ok(Some(next))
 }
@@ -224,24 +231,27 @@ mod tests {
     fn prerelease_info_extracts_label_and_iteration() {
         assert_eq!(
             prerelease_info(&Version::parse("1.0.0-beta.3").unwrap()),
-            ("beta".to_string(), 3)
+            Some(("beta", "3"))
         );
-        assert_eq!(
-            prerelease_info(&Version::parse("1.0.0").unwrap()),
-            (String::new(), 0)
-        );
-        assert_eq!(
-            prerelease_info(&Version::parse("1.0.0-rc").unwrap()),
-            (String::new(), 0)
-        );
+        assert_eq!(prerelease_info(&Version::parse("1.0.0").unwrap()), None);
+        assert_eq!(prerelease_info(&Version::parse("1.0.0-rc").unwrap()), None);
     }
 
     #[test]
     fn helpers_build_versions() {
         let v = Version::parse("1.2.3").unwrap();
-        assert_eq!(bumped(&v, VersionBumpType::Major).to_string(), "2.0.0");
-        assert_eq!(bumped(&v, VersionBumpType::Minor).to_string(), "1.3.0");
-        assert_eq!(bumped(&v, VersionBumpType::Patch).to_string(), "1.2.4");
+        assert_eq!(
+            bumped(&v, VersionBumpType::Major).unwrap().to_string(),
+            "2.0.0"
+        );
+        assert_eq!(
+            bumped(&v, VersionBumpType::Minor).unwrap().to_string(),
+            "1.3.0"
+        );
+        assert_eq!(
+            bumped(&v, VersionBumpType::Patch).unwrap().to_string(),
+            "1.2.4"
+        );
         assert_eq!(
             with_prerelease(v.clone(), "beta", 1).unwrap().to_string(),
             "1.2.3-beta.1"
@@ -292,6 +302,44 @@ mod tests {
     }
 
     #[test]
+    fn each_numeric_component_can_reach_the_limit() {
+        let max = u64::MAX;
+        let previous = max - 1;
+        assert_eq!(
+            calc(&format!("{previous}.{max}.{max}"), None, &one("feat", true)),
+            Some(format!("{max}.0.0"))
+        );
+        assert_eq!(
+            calc(
+                &format!("{max}.{previous}.{max}"),
+                None,
+                &one("feat", false)
+            ),
+            Some(format!("{max}.{max}.0"))
+        );
+        assert_eq!(
+            calc(&format!("{max}.{max}.{previous}"), None, &one("fix", false)),
+            Some(format!("{max}.{max}.{max}"))
+        );
+    }
+
+    #[test]
+    fn a_higher_bump_cannot_restart_a_prerelease_after_overflow() {
+        let base = Version::parse(&format!("1.{}.3-beta.2", u64::MAX)).unwrap();
+        assert_eq!(
+            calculate_next(
+                &base,
+                &one("feat", false),
+                Some("beta"),
+                &AnalyzerConfig::default(),
+            ),
+            Err(format!(
+                "Cannot increment minor version in baseVersion '{base}'."
+            ))
+        );
+    }
+
+    #[test]
     fn stable_channel_promotes_prerelease_without_numeric_bump() {
         // base is a prerelease, target is stable -> strip prerelease, no numeric bump
         assert_eq!(
@@ -307,6 +355,66 @@ mod tests {
             calc("2.0.0-beta.1", Some("beta"), &one("feat", false)).as_deref(),
             Some("2.0.0-beta.2")
         );
+    }
+
+    #[test]
+    fn prerelease_counter_at_the_limit_cannot_advance() {
+        let base = Version::parse(&format!("1.2.0-beta.{}", i64::MAX)).unwrap();
+        assert_eq!(
+            calculate_next(
+                &base,
+                &one("feat", false),
+                Some("beta"),
+                &AnalyzerConfig::default()
+            ),
+            Err(format!(
+                "Cannot increment prerelease counter in baseVersion '{base}'."
+            ))
+        );
+    }
+
+    #[test]
+    fn prerelease_counter_can_reach_the_limit() {
+        let base = format!("1.2.0-beta.{}", i64::MAX - 1);
+        assert_eq!(
+            calc(&base, Some("beta"), &one("feat", false)),
+            Some(format!("1.2.0-beta.{}", i64::MAX))
+        );
+    }
+
+    #[test]
+    fn prerelease_keeps_the_existing_rules_for_other_identifiers() {
+        for (base, expected) in [
+            ("1.2.0-beta.preview", "1.2.0-beta.1"),
+            ("1.2.0-beta.12345678901234567890a", "1.2.0-beta.1"),
+            ("1.2.0-beta.-2", "1.2.0-beta.-1"),
+            ("1.2.0-beta.-12345678901234567890", "1.2.0-beta.1"),
+            ("1.2.0-beta", "1.3.0-beta.1"),
+        ] {
+            assert_eq!(
+                calc(base, Some("beta"), &one("feat", false)).as_deref(),
+                Some(expected),
+                "{base}"
+            );
+        }
+    }
+
+    #[test]
+    fn unused_prerelease_counter_does_not_need_to_fit() {
+        let base = "1.2.0-beta.12345678901234567890";
+        assert_eq!(
+            calc(base, Some("alpha"), &one("feat", false)).as_deref(),
+            Some("1.3.0-alpha.1")
+        );
+        assert_eq!(
+            calc(base, Some("beta"), &one("feat", true)).as_deref(),
+            Some("2.0.0-beta.1")
+        );
+        assert_eq!(
+            calc(base, None, &one("feat", false)).as_deref(),
+            Some("1.2.0")
+        );
+        assert_eq!(calc(base, Some("beta"), &one("docs", false)), None);
     }
 
     #[test]

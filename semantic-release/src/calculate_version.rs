@@ -342,6 +342,52 @@ mod tests {
     }
 
     #[test]
+    fn major_overflow_names_the_base_version() {
+        assert_bump_overflow(&format!("{}.2.3", u64::MAX), "major", "feat", true);
+    }
+
+    #[test]
+    fn minor_overflow_names_the_base_version() {
+        assert_bump_overflow(&format!("1.{}.3", u64::MAX), "minor", "feat", false);
+    }
+
+    #[test]
+    fn patch_overflow_names_the_base_version() {
+        assert_bump_overflow(&format!("1.2.{}", u64::MAX), "patch", "fix", false);
+    }
+
+    fn assert_bump_overflow(version: &str, part: &str, kind: &str, breaking: bool) {
+        for (suffix, label) in [("", ""), ("-beta.1", "alpha")] {
+            let base = format!("{version}{suffix}");
+            let mut change = commit("abc1234def", kind, "2026-01-01T00:00:00Z");
+            change["isBreakingChange"] = breaking.into();
+            let c = cfg(serde_json::json!({
+                "baseVersion": base, "branch": "develop",
+                "prereleaseMappings": { "develop": label },
+                "commits": [change]
+            }));
+            assert_eq!(
+                failure_message(c),
+                format!("Cannot increment {part} version in baseVersion '{base}'.")
+            );
+        }
+    }
+
+    #[test]
+    fn oversized_prerelease_counter_fails_the_step_and_names_the_base_version() {
+        let base = "1.2.0-beta.12345678901234567890";
+        let c = cfg(serde_json::json!({
+            "baseVersion": base, "branch": "develop",
+            "prereleaseMappings": { "develop": "beta" },
+            "commits": [commit("abc1234def", "feat", "2026-01-01T00:00:00Z")]
+        }));
+        assert_eq!(
+            failure_message(c),
+            format!("Cannot increment prerelease counter in baseVersion '{base}'.")
+        );
+    }
+
+    #[test]
     fn invalid_prerelease_label_fails_and_is_named() {
         for (label, reason) in [
             ("beta_1", "unexpected character in pre-release identifier"),
