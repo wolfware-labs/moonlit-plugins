@@ -98,6 +98,8 @@ stages:
   of these fails to deserialize instead of falling back to a default value.
 - `calculate-version` fails, and names the value, when a label in
   `prereleaseMappings` is not a valid semver prerelease (every label is
-  checked, not only the current branch's).
-  When a version results, the first seven characters of the newest commit
-  SHA must form valid build metadata after the sha- prefix.
+  checked, not only the current branch's), or when it produces a version and
+  `sha-` plus the first seven characters of the newest commit's `sha` is not
+  valid semver build metadata.
+- `analyze` and `generate-changelog` fail, and name the value, when a
+  commit's `sha` is not hexadecimal. A commit with no `sha` is accepted.

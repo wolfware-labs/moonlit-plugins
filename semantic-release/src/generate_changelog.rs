@@ -4,7 +4,7 @@ use moonlit_pdk::changelog::Category;
 use moonlit_pdk::prelude::*;
 
 use crate::changelog::ChangelogGeneratorConfig;
-use crate::models::{ConventionalCommit, SrShared};
+use crate::models::{check_shas, ConventionalCommit, SrShared};
 
 /// Output published by `generate-changelog`: the structured categories. Absent
 /// when there are no commits to summarize (that path returns an empty output).
@@ -46,6 +46,10 @@ impl Middleware for GenerateChangelog {
         if commits.is_empty() {
             ctx.log_warn("No commits provided for changelog generation.");
             return MiddlewareResult::ok(GenerateChangelogOutput::default());
+        }
+
+        if let Err(e) = check_shas(&commits) {
+            return MiddlewareResult::failure(e);
         }
 
         if want_ai {
@@ -223,5 +227,45 @@ mod tests {
         let cats = out["categories"].as_array().unwrap();
         assert_eq!(cats[0]["name"], "Features");
         assert_eq!(cats[0]["entries"][0]["description"], "add flag");
+    }
+
+    #[test]
+    fn a_sha_that_is_not_hexadecimal_fails_before_any_ai_call() {
+        let bad = crate::models::ConventionalCommit {
+            kind: "feat".into(),
+            summary: "add flag".into(),
+            sha: "not-a-sha".into(),
+            ..Default::default()
+        };
+        for from_input in [true, false] {
+            let shared = SrShared::default();
+            let mut input = serde_json::json!({ "filterNonUserFacingCommits": true });
+            if from_input {
+                input["commits"] = serde_json::json!([&bad]);
+            } else {
+                shared.commits.set(vec![bad.clone()]);
+            }
+            let host = MockHost::new();
+            let pc = sr_cfg(serde_json::json!({ "ai": { "apiKey": "sk-x" } }));
+            let w = run_with_config(&shared, &host, &pc, cfg(input));
+            assert!(!w.successful);
+            assert_eq!(
+                w.error_message.as_deref(),
+                Some("Invalid commit sha 'not-a-sha': expected only hexadecimal digits")
+            );
+            assert!(host.recorded_requests().is_empty());
+        }
+    }
+
+    #[test]
+    fn an_omitted_sha_is_accepted() {
+        let shared = SrShared::default();
+        let host = MockHost::new();
+        let pc = sr_cfg(serde_json::json!({}));
+        let c = cfg(serde_json::json!({
+            "commits": [{ "type": "feat", "summary": "add flag" }]
+        }));
+        let w = run_with_config(&shared, &host, &pc, c);
+        assert!(w.successful, "failed: {:?}", w.error_message);
     }
 }

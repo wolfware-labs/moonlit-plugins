@@ -45,6 +45,22 @@ pub struct ConventionalCommit {
     pub date: String,
 }
 
+/// Checks that every commit `sha` is hexadecimal. An empty one passes, because the
+/// step inputs let `sha` be left out. The error is a complete message that names the
+/// first bad value, escaped since it does not come from the step's own configuration.
+pub fn check_shas(commits: &[ConventionalCommit]) -> Result<(), String> {
+    let bad = commits
+        .iter()
+        .find(|c| !c.sha.chars().all(|ch| ch.is_ascii_hexdigit()));
+    match bad {
+        None => Ok(()),
+        Some(c) => Err(format!(
+            "Invalid commit sha '{}': expected only hexadecimal digits",
+            c.sha.escape_debug()
+        )),
+    }
+}
+
 /// Version bump magnitude. Declaration order == `Ord` order (None < Patch < Minor
 /// < Major), which the algorithm relies on for "highest bump wins" and
 /// "bump <= current-version-level".

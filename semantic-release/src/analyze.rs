@@ -4,7 +4,7 @@
 use moonlit_pdk::prelude::*;
 
 use crate::convert::convert_all;
-use crate::models::{Commit, ConventionalCommit, SrShared};
+use crate::models::{check_shas, Commit, ConventionalCommit, SrShared};
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", default)]
@@ -52,6 +52,9 @@ impl Middleware for Analyze {
             .into_iter()
             .filter(|c| keep(c, &cfg))
             .collect();
+        if let Err(e) = check_shas(&filtered) {
+            return MiddlewareResult::failure(e);
+        }
         ctx.state::<SrShared>().commits.set(filtered.clone());
         let count = filtered.len() as i64;
         MiddlewareResult::ok(AnalyzeOutput {
@@ -164,5 +167,68 @@ mod tests {
         assert!(w.successful);
         let out = outputs(w);
         assert_eq!(out["commitCount"], serde_json::json!(0));
+    }
+
+    #[test]
+    fn a_sha_that_is_not_hexadecimal_fails_and_shares_nothing() {
+        for (sha, named) in [
+            ("not-a-sha", "not-a-sha"),
+            ("abc123g", "abc123g"),
+            ("abc 123", "abc 123"),
+            ("abc\n123", "abc\\n123"),
+        ] {
+            let shared = SrShared::default();
+            let host = MockHost::new();
+            let ctx = Context::new(&host, "/w".into(), "s".into()).with_state(&shared);
+            let c = cfg(serde_json::json!({
+                "commits": [
+                    { "sha": "abc1234", "date": "2026-01-01T00:00:00Z", "message": "feat: a" },
+                    { "sha": sha, "date": "2026-01-02T00:00:00Z", "message": "feat: b" },
+                    { "sha": "second-bad", "date": "2026-01-03T00:00:00Z", "message": "feat: c" }
+                ]
+            }));
+            let w = run(&Analyze, &ctx, c).into_wit();
+            assert!(!w.successful, "{sha:?} must fail");
+            assert_eq!(
+                w.error_message,
+                Some(format!(
+                    "Invalid commit sha '{named}': expected only hexadecimal digits"
+                ))
+            );
+            assert!(shared.commits.get().is_empty());
+        }
+    }
+
+    #[test]
+    fn hexadecimal_and_omitted_shas_are_accepted() {
+        let shared = SrShared::default();
+        let host = MockHost::new();
+        let ctx = Context::new(&host, "/w".into(), "s".into()).with_state(&shared);
+        let c = cfg(serde_json::json!({
+            "commits": [
+                { "sha": "0123456789abcdefABCDEF", "message": "feat: a" },
+                { "message": "feat: b" }
+            ]
+        }));
+        let w = run(&Analyze, &ctx, c).into_wit();
+        assert!(w.successful, "failed: {:?}", w.error_message);
+        assert_eq!(shared.commits.get().len(), 2);
+    }
+
+    #[test]
+    fn a_commit_dropped_by_scope_is_not_checked() {
+        let shared = SrShared::default();
+        let host = MockHost::new();
+        let ctx = Context::new(&host, "/w".into(), "s".into()).with_state(&shared);
+        let c = cfg(serde_json::json!({
+            "excludeScopes": ["api"],
+            "commits": [
+                { "sha": "abc1234", "message": "feat(cli): kept" },
+                { "sha": "not-a-sha", "message": "feat(api): dropped" }
+            ]
+        }));
+        let w = run(&Analyze, &ctx, c).into_wit();
+        assert!(w.successful, "failed: {:?}", w.error_message);
+        assert_eq!(outputs(w)["commitCount"], serde_json::json!(1));
     }
 }
