@@ -1,8 +1,7 @@
 #![cfg(feature = "cli-e2e")]
 
-//! Black-box: run the semantic-release trio through `moonlit run` via a file:// ref,
-//! asserting `moonlit run` drives the analyze -> calculate-version trio end-to-end
-//! and exits successfully.
+//! Black-box: `moonlit run` with the plugin as a file:// ref. It drives `analyze`
+//! and `calculate-version`, and fails on a label that is not a valid prerelease.
 
 use std::fs;
 
@@ -25,7 +24,7 @@ fn wasm_url() -> String {
 }
 
 #[test]
-fn moonlit_run_drives_semantic_release_trio() {
+fn moonlit_run_drives_analyze_and_calculate_version() {
     let dir = tempdir().unwrap();
     let yaml = format!(
         "name: demo\n\
