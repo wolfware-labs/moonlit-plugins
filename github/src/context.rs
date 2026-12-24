@@ -39,16 +39,20 @@ pub fn resolve_context<T>(ctx: &Context) -> Result<GithubContext, MiddlewareResu
         Ok(o) if o.success() => o.stdout().trim().to_string(),
         _ => return Err(MiddlewareResult::failure("Remote 'origin' not found.")),
     };
-    // Anchor the host on a start/`/`/`@` boundary so a look-alike host such as
-    // `evilgithub.com` (where the real host is only a substring) cannot match.
-    // A repository name may hold dots; a `.git` suffix and one trailing `/` are
-    // not part of it.
-    let re =
-        Regex::new(r"(?:^|[/@])github\.com[/:](?P<owner>[^/]+?)/(?P<repo>[^/]+?)(?:\.git)?/?$")
-            .unwrap();
+    // The whole URL must have one of these forms, so `github.com` counts only
+    // where git reads the host. Anything else is refused.
+    let re = Regex::new(
+        r"(?x)^(?:
+            https?://(?:[A-Za-z0-9._~%!$&'()*+,;=:-]*@)?github\.com/
+          | ssh://(?:[A-Za-z0-9._~%!$&'()*+,;=:-]*@)?(?:ssh\.)?github\.com(?::[0-9]+)?/
+          | (?:[A-Za-z0-9._-]+@)?github\.com:
+        )
+        (?P<owner>[A-Za-z0-9_-]+)/(?P<repo>[A-Za-z0-9._-]+?)(?:\.git)?/?$",
+    )
+    .unwrap();
     let caps = match re.captures(&url) {
-        Some(c) => c,
-        None => return Err(MiddlewareResult::failure("Not a valid GitHub URL.")),
+        Some(c) if !matches!(&c["repo"], "." | ".." | ".git") => c,
+        _ => return Err(MiddlewareResult::failure("Not a valid GitHub URL.")),
     };
     let context = GithubContext {
         owner: caps["owner"].to_string(),
@@ -206,5 +210,116 @@ mod tests {
         ] {
             assert_eq!(resolved(url), None, "{url}");
         }
+    }
+
+    /// The URLs of `urls` that are read as a repository, with what was read.
+    fn accepted<'a>(urls: &[&'a str]) -> Vec<(&'a str, String)> {
+        urls.iter()
+            .filter_map(|url| resolved(url).map(|name| (*url, name)))
+            .collect()
+    }
+
+    #[test]
+    fn every_listed_url_form_is_read() {
+        let wrong: Vec<_> = [
+            "https://github.com/o/r",
+            "https://github.com/o/r.git",
+            "http://github.com/o/r.git",
+            "https://@github.com/o/r",
+            "https://user@github.com/o/r.git",
+            "https://user:p%40ss@github.com/o/r.git",
+            "ssh://github.com/o/r.git",
+            "ssh://@github.com/o/r.git",
+            "ssh://git@github.com/o/r.git",
+            "ssh://git@github.com:22/o/r.git",
+            "ssh://git@ssh.github.com:443/o/r.git",
+            "github.com:o/r.git",
+            "git@github.com:o/r.git",
+            "org-1234@github.com:o/r.git",
+        ]
+        .into_iter()
+        .filter(|url| resolved(url).as_deref() != Some("o/r"))
+        .collect();
+        assert!(wrong.is_empty(), "{wrong:?}");
+        assert_eq!(
+            resolved("https://github.com/my-org_corp/r_1.x-y").as_deref(),
+            Some("my-org_corp/r_1.x-y")
+        );
+    }
+
+    #[test]
+    fn github_com_outside_the_host_is_refused() {
+        let read = accepted(&[
+            // in the path, the query or the fragment
+            "https://example.com/github.com/o/r.git",
+            "https://example.com/https://github.com/o/r.git",
+            "https://example.com/x@github.com/o/r.git",
+            "https://example.com/?u=/github.com/o/r",
+            "https://example.com/#/github.com/o/r",
+            "https://example.com?@github.com/o/r",
+            "https://example.com#@github.com/o/r",
+            "https://example.com\\@github.com/o/r",
+            "ssh://git@example.com/github.com/o/r.git",
+            "ssh://git@example.com/x@github.com/o/r.git",
+            "git@example.com:github.com/o/r.git",
+            "git@example.com:x@github.com:o/r.git",
+            // in the user part
+            "https://github.com@example.com/o/r.git",
+            "https://github.com:x@example.com/r.git",
+            "ssh://github.com@example.com/o/r.git",
+            "ssh://git@github.com:22@example.com/o/r.git",
+            "github.com@example.com:o/r.git",
+            // a host that only looks like it
+            "https://evilgithub.com/o/r.git",
+            "https://github.com.example.com/o/r.git",
+            "https://githubXcom/o/r.git",
+            "ssh://git@githubXcom/o/r.git",
+            "ssh://git@sshXgithub.com/o/r.git",
+            "git@githubXcom:o/r.git",
+            "git@github.com.example.com:o/r.git",
+            "https://ssh.github.com/o/r.git",
+        ]);
+        assert!(read.is_empty(), "{read:?}");
+    }
+
+    #[test]
+    fn unlisted_url_form_is_refused() {
+        let read = accepted(&[
+            "/srv/github.com/o/r.git",
+            "../github.com/o/r",
+            "file:///srv/github.com/o/r.git",
+            "github.com/o/r",
+            "git@github.com/o/r.git",
+            "git://github.com/o/r.git",
+            "git+ssh://git@github.com/o/r.git",
+            "ssh+git://git@github.com/o/r.git",
+            "ftp://github.com/o/r.git",
+            "HTTPS://github.com/o/r.git",
+            "https://github.com:o/r.git",
+            "https://github.com:443/r.git",
+            "https://github.com:443/o/r.git",
+            "ssh://git@github.com:o/r.git",
+            "ssh://git@github.com:22/r.git",
+            "ssh://git@github.com:x/o/r.git",
+            "https://me@example.com@github.com/o/r.git",
+            "https://user:p^ss@github.com/o/r.git",
+        ]);
+        assert!(read.is_empty(), "{read:?}");
+    }
+
+    #[test]
+    fn text_that_is_not_a_repository_name_is_refused() {
+        let read = accepted(&[
+            "https://github.com/a.b/r",
+            "https://github.com/o/r?x=1",
+            "https://github.com/o/repo#x",
+            "https://github.com/o/r%2Fx",
+            "https://github.com/o/r x",
+            "https://github.com/o/r\nx",
+            "https://github.com/o/.",
+            "https://github.com/o/..",
+            "https://github.com/o/.git",
+        ]);
+        assert!(read.is_empty(), "{read:?}");
     }
 }

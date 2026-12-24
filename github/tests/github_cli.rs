@@ -70,19 +70,13 @@ fn moonlit_run_drives_github_write_variables() {
     assert!(written.contains("version=1.2.3\n"), "got: {written}");
 }
 
-#[test]
-fn moonlit_run_accepts_a_repository_name_with_a_dot() {
+/// Run `commit-files` in a new repository whose origin is `origin`. The
+/// repository has no commit, so an accepted origin stops at the HEAD lookup,
+/// before any request.
+fn commit_files_with_origin(origin: &str) -> assert_cmd::assert::Assert {
     let dir = tempdir().unwrap();
     git(dir.path(), &["init"]);
-    git(
-        dir.path(),
-        &[
-            "remote",
-            "add",
-            "origin",
-            "https://github.com/socketio/socket.io.git",
-        ],
-    );
+    git(dir.path(), &["remote", "add", "origin", origin]);
     let yaml = format!(
         "name: demo\n\
          plugins:\n\
@@ -104,17 +98,26 @@ fn moonlit_run_accepts_a_repository_name_with_a_dot() {
         url = github_wasm_url()
     );
     fs::write(dir.path().join("release.yml"), yaml).unwrap();
-
-    // The repository has no commit, so the step stops right after it has read
-    // the origin URL, before any request.
     moonlit()
         .args(["run", "--output", "plain", "-w"])
         .arg(dir.path())
         .assert()
+}
+
+#[test]
+fn moonlit_run_accepts_a_repository_name_with_a_dot() {
+    commit_files_with_origin("https://github.com/socketio/socket.io.git")
         .failure()
         .stderr(predicates::str::contains(
             "Cannot resolve the local HEAD commit.",
         ));
+}
+
+#[test]
+fn moonlit_run_refuses_github_com_in_the_path_of_another_host() {
+    commit_files_with_origin("https://example.com/github.com/o/r.git")
+        .failure()
+        .stderr(predicates::str::contains("Not a valid GitHub URL."));
 }
 
 /// Regression: `plugin inspect` must describe a plugin whose config validation
