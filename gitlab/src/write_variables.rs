@@ -31,6 +31,12 @@ impl Default for WriteVariablesInput {
     }
 }
 
+/// `text` on one line: each CR and LF becomes a literal `\r` or `\n`. Nothing else
+/// changes, so a Windows path keeps its backslashes.
+fn escape_line_breaks(text: &str) -> String {
+    text.replace('\r', "\\r").replace('\n', "\\n")
+}
+
 /// Render the merged map to dotenv lines. Rejects keys not matching
 /// `[A-Za-z_][A-Za-z0-9_]*`; escapes newlines/CRs to literal `\n`/`\r` so a value
 /// can never inject a spurious dotenv line (GitLab dotenv is single-line).
@@ -39,11 +45,13 @@ fn render(map: &BTreeMap<String, String>) -> Result<String, String> {
     let mut s = String::new();
     for (k, v) in map {
         if !key_re.is_match(k) {
+            // Escaped, so a line break in the key cannot start a new log line.
             return Err(format!(
-                "Invalid variable name '{k}' (must match [A-Za-z_][A-Za-z0-9_]*)."
+                "Invalid variable name '{}' (must match [A-Za-z_][A-Za-z0-9_]*).",
+                k.escape_debug()
             ));
         }
-        let escaped = v.replace('\r', "\\r").replace('\n', "\\n");
+        let escaped = escape_line_breaks(v);
         s.push_str(&format!("{k}={escaped}\n"));
     }
     Ok(s)
@@ -76,7 +84,8 @@ impl Middleware for WriteVariables {
         for (k, v) in &cfg.environment {
             if merged.contains_key(k) {
                 ctx.log_warn(&format!(
-                    "Variable '{k}' defined in both output and environment; using the environment value."
+                    "Variable '{}' defined in both output and environment; using the environment value.",
+                    k.escape_debug()
                 ));
             }
             merged.insert(k.clone(), v.clone());
@@ -92,7 +101,7 @@ impl Middleware for WriteVariables {
         {
             return MiddlewareResult::failure(format!(
                 "Invalid file path '{}' (must be a relative path within the working directory).",
-                cfg.file
+                escape_line_breaks(&cfg.file)
             ));
         }
         let content = match render(&merged) {
@@ -100,18 +109,16 @@ impl Middleware for WriteVariables {
             Err(e) => return MiddlewareResult::failure(e),
         };
         let path = resolve_path(ctx.working_dir(), &cfg.file);
-        let mut f = match std::fs::OpenOptions::new()
+        let written = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&path)
-        {
-            Ok(f) => f,
-            Err(e) => {
-                return MiddlewareResult::failure(format!("Failed to write '{}': {e}", cfg.file))
-            }
-        };
-        if let Err(e) = f.write_all(content.as_bytes()) {
-            return MiddlewareResult::failure(format!("Failed to write '{}': {e}", cfg.file));
+            .and_then(|mut f| f.write_all(content.as_bytes()));
+        if let Err(e) = written {
+            return MiddlewareResult::failure(format!(
+                "Failed to write '{}': {e}",
+                escape_line_breaks(&cfg.file)
+            ));
         }
         MiddlewareResult::ok(NoOutput {})
     }
@@ -208,6 +215,79 @@ mod tests {
             Some("Invalid variable name 'bad key' (must match [A-Za-z_][A-Za-z0-9_]*).")
         );
         assert!(!dir.path().join("moonlit.env").exists());
+    }
+
+    #[test]
+    fn line_break_in_a_refused_key_is_escaped() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = MockHost::new();
+        let ctx = Context::new(&host, dir.path().to_str().unwrap().into(), "s".into());
+        let w = run(
+            &WriteVariables,
+            &ctx,
+            cfg(&[("bad\r\nkey", "x")], &[], "moonlit.env"),
+        )
+        .into_wit();
+        assert_eq!(
+            w.error_message.as_deref(),
+            Some("Invalid variable name 'bad\\r\\nkey' (must match [A-Za-z_][A-Za-z0-9_]*).")
+        );
+    }
+
+    #[test]
+    fn line_break_in_a_colliding_key_is_escaped() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = MockHost::new();
+        let ctx = Context::new(&host, dir.path().to_str().unwrap().into(), "s".into());
+        let w = run(
+            &WriteVariables,
+            &ctx,
+            cfg(&[("bad\nkey", "1")], &[("bad\nkey", "2")], "moonlit.env"),
+        )
+        .into_wit();
+        assert!(!w.successful);
+        let messages: Vec<String> = host.logs().into_iter().map(|(_, m)| m).collect();
+        assert_eq!(
+            messages,
+            ["Variable 'bad\\nkey' defined in both output and environment; using the environment value."]
+        );
+    }
+
+    #[test]
+    fn line_break_in_a_refused_file_path_is_escaped() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = MockHost::new();
+        let ctx = Context::new(&host, dir.path().to_str().unwrap().into(), "s".into());
+        let w = run(
+            &WriteVariables,
+            &ctx,
+            cfg(&[("A", "1")], &[], "../a\\b\r\nc"),
+        )
+        .into_wit();
+        // The backslash stays single, so a Windows path reads as it was given.
+        assert_eq!(
+            w.error_message.as_deref(),
+            Some("Invalid file path '../a\\b\\r\\nc' (must be a relative path within the working directory).")
+        );
+    }
+
+    #[test]
+    fn line_break_in_an_unwritable_file_path_is_escaped() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = MockHost::new();
+        let ctx = Context::new(&host, dir.path().to_str().unwrap().into(), "s".into());
+        // The folder does not exist, so the file cannot be opened.
+        let w = run(
+            &WriteVariables,
+            &ctx,
+            cfg(&[("A", "1")], &[], "missing\r\ndir/a.env"),
+        )
+        .into_wit();
+        let message = w.error_message.expect("the step must fail");
+        assert!(
+            message.starts_with("Failed to write 'missing\\r\\ndir/a.env': "),
+            "{message}"
+        );
     }
 
     #[test]
