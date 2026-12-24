@@ -41,8 +41,11 @@ pub fn resolve_context<T>(ctx: &Context) -> Result<GithubContext, MiddlewareResu
     };
     // Anchor the host on a start/`/`/`@` boundary so a look-alike host such as
     // `evilgithub.com` (where the real host is only a substring) cannot match.
-    let re = Regex::new(r"(?:^|[/@])github\.com[/:](?P<owner>[^/]+?)/(?P<repo>[^/.]+)(\.git)?$")
-        .unwrap();
+    // A repository name may hold dots; a `.git` suffix and one trailing `/` are
+    // not part of it.
+    let re =
+        Regex::new(r"(?:^|[/@])github\.com[/:](?P<owner>[^/]+?)/(?P<repo>[^/]+?)(?:\.git)?/?$")
+            .unwrap();
     let caps = match re.captures(&url) {
         Some(c) => c,
         None => return Err(MiddlewareResult::failure("Not a valid GitHub URL.")),
@@ -154,5 +157,46 @@ mod tests {
             1,
             "git must run exactly once"
         );
+    }
+
+    /// The `owner/repo` read from an origin URL, or `None` when it is refused.
+    fn resolved(url: &str) -> Option<String> {
+        let host = MockHost::new().with_process_result(0, vec![out(url)]);
+        let shared = GithubShared::default();
+        let ctx = Context::new(&host, "/repo".into(), "s".into()).with_state(&shared);
+        let c = resolve_context::<NoOutput>(&ctx).ok()?;
+        Some(format!("{}/{}", c.owner, c.repo))
+    }
+
+    #[test]
+    fn repository_name_keeps_its_dots() {
+        for (url, name) in [
+            ("https://github.com/o/socket.io.git", "o/socket.io"),
+            ("https://github.com/o/socket.io", "o/socket.io"),
+            ("git@github.com:o/socket.io.git", "o/socket.io"),
+            ("https://github.com/o/.github.git", "o/.github"),
+            ("https://github.com/o/o.github.io", "o/o.github.io"),
+        ] {
+            assert_eq!(resolved(url).as_deref(), Some(name), "{url}");
+        }
+    }
+
+    #[test]
+    fn one_trailing_slash_is_not_part_of_the_name() {
+        for url in ["https://github.com/o/r/", "https://github.com/o/r.git/"] {
+            assert_eq!(resolved(url).as_deref(), Some("o/r"), "{url}");
+        }
+    }
+
+    #[test]
+    fn url_without_exactly_owner_and_repo_is_rejected() {
+        for url in [
+            "https://github.com/o",
+            "https://github.com/o/",
+            "https://github.com/o/r/tree/main",
+            "https://github.com/o/r//",
+        ] {
+            assert_eq!(resolved(url), None, "{url}");
+        }
     }
 }
