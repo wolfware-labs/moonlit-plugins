@@ -96,6 +96,8 @@ stages:
 - Custom `ChangelogRule` entries must specify `icon`, `section`, and `summary`
   explicitly — there are no silent per-property defaults; a rule missing one
   of these fails to deserialize instead of falling back to a default value.
-- Malformed config values (e.g. an invalid semver in a prerelease mapping, or
-  a non-ASCII sha) surface as a run failure rather than being silently
-  coerced or skipped.
+- `calculate-version` fails, and names the value, when a label in
+  `prereleaseMappings` is not a valid semver prerelease (every label is
+  checked, not only the current branch's).
+  When a version results, the first seven characters of the newest commit
+  SHA must form valid build metadata after the sha- prefix.

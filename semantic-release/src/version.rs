@@ -107,9 +107,16 @@ pub fn prerelease_info(v: &Version) -> (String, i64) {
     (parts[0].to_string(), parts[1].parse::<i64>().unwrap_or(0))
 }
 
-pub fn with_prerelease(mut v: Version, label: &str, iteration: i64) -> Version {
-    v.pre = Prerelease::new(&format!("{label}.{iteration}")).expect("valid prerelease identifier");
-    v
+/// The prerelease `<label>.<iteration>`. The error is a complete message that
+/// names the label.
+pub fn prerelease(label: &str, iteration: i64) -> Result<Prerelease, String> {
+    Prerelease::new(&format!("{label}.{iteration}"))
+        .map_err(|e| format!("Invalid prerelease label '{label}': {e}"))
+}
+
+pub fn with_prerelease(mut v: Version, label: &str, iteration: i64) -> Result<Version, String> {
+    v.pre = prerelease(label, iteration)?;
+    Ok(v)
 }
 
 pub fn without_prerelease(mut v: Version) -> Version {
@@ -117,9 +124,11 @@ pub fn without_prerelease(mut v: Version) -> Version {
     v
 }
 
-pub fn with_metadata(mut v: Version, meta: &str) -> Version {
-    v.build = BuildMetadata::new(meta).expect("valid build metadata");
-    v
+/// Sets the build metadata. The error is a complete message that names it.
+pub fn with_metadata(mut v: Version, meta: &str) -> Result<Version, String> {
+    v.build =
+        BuildMetadata::new(meta).map_err(|e| format!("Invalid build metadata '{meta}': {e}"))?;
+    Ok(v)
 }
 
 pub fn without_metadata(mut v: Version) -> Version {
@@ -129,35 +138,34 @@ pub fn without_metadata(mut v: Version) -> Version {
 
 /// Port of 1.x `SemanticVersionCalculator.CalculateNextVersion`. `suffix == None`
 /// is the stable channel; `Some(label)` is a prerelease channel. Returns `None`
-/// when the commit set implies no bump. Callers guarantee `commits` is non-empty.
+/// when the commit set implies no bump, and an error when `suffix` is not a valid
+/// prerelease label. Callers guarantee `commits` is non-empty.
 pub fn calculate_next(
     base: &Version,
     commits: &[ConventionalCommit],
     suffix: Option<&str>,
     analyzer: &AnalyzerConfig,
-) -> Option<Version> {
+) -> Result<Option<Version>, String> {
     let bump = analyzer.analyze(commits);
     if bump == VersionBumpType::None {
-        return None;
+        return Ok(None);
     }
 
-    match suffix {
-        None => Some(if base.pre.is_empty() {
-            bumped(base, bump)
-        } else {
-            without_prerelease(base.clone())
-        }),
+    let next = match suffix {
+        None if base.pre.is_empty() => bumped(base, bump),
+        None => without_prerelease(base.clone()),
         Some(sfx) => {
             let (label, iteration) = prerelease_info(base);
             let level = version_level(base);
             if label == sfx && bump <= level {
                 let v = Version::new(base.major, base.minor, base.patch);
-                Some(with_prerelease(v, &label, iteration + 1))
+                with_prerelease(v, &label, iteration + 1)?
             } else {
-                Some(with_prerelease(bumped(base, bump), sfx, 1))
+                with_prerelease(bumped(base, bump), sfx, 1)?
             }
         }
-    }
+    };
+    Ok(Some(next))
 }
 
 #[cfg(test)]
@@ -235,11 +243,11 @@ mod tests {
         assert_eq!(bumped(&v, VersionBumpType::Minor).to_string(), "1.3.0");
         assert_eq!(bumped(&v, VersionBumpType::Patch).to_string(), "1.2.4");
         assert_eq!(
-            with_prerelease(v.clone(), "beta", 1).to_string(),
+            with_prerelease(v.clone(), "beta", 1).unwrap().to_string(),
             "1.2.3-beta.1"
         );
         assert_eq!(
-            with_metadata(v.clone(), "sha-abc1234").to_string(),
+            with_metadata(v.clone(), "sha-abc1234").unwrap().to_string(),
             "1.2.3+sha-abc1234"
         );
         let pre = Version::parse("1.2.3-beta.1+sha-x").unwrap();
@@ -257,7 +265,9 @@ mod tests {
 
     fn calc(base: &str, suffix: Option<&str>, commits: &[ConventionalCommit]) -> Option<String> {
         let a = AnalyzerConfig::create_default();
-        calculate_next(&Version::parse(base).unwrap(), commits, suffix, &a).map(|v| v.to_string())
+        calculate_next(&Version::parse(base).unwrap(), commits, suffix, &a)
+            .unwrap()
+            .map(|v| v.to_string())
     }
 
     #[test]

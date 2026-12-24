@@ -133,3 +133,42 @@ async fn calculate_version_empty_fails_with_exact_message() {
         Some("No commits provided for version calculation.")
     );
 }
+
+#[tokio::test]
+async fn an_invalid_prerelease_label_fails_the_step_and_not_the_plugin() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = instance(dir.path()).await;
+    let input = |label: &str| {
+        serde_json::json!({
+            "baseVersion": "1.2.3",
+            "branch": "develop",
+            "prereleaseMappings": { "develop": label },
+            "commits": [
+                { "sha": "abc1234def", "type": "feat", "date": "2026-01-01T00:00:00Z" }
+            ]
+        })
+    };
+
+    let bad = p
+        .execute(
+            "calculate-version",
+            ctx(dir.path(), "bad"),
+            &input("beta_1"),
+        )
+        .await
+        .expect("the component does not trap");
+    assert!(!bad.successful);
+    assert_eq!(
+        bad.error_message.as_deref(),
+        Some("Invalid prerelease label 'beta_1': unexpected character in pre-release identifier")
+    );
+
+    let good = p
+        .execute("calculate-version", ctx(dir.path(), "good"), &input("beta"))
+        .await
+        .expect("the instance is still usable");
+    assert!(good.successful, "failed: {:?}", good.error_message);
+    let out: std::collections::HashMap<String, serde_json::Value> =
+        good.output.into_iter().collect();
+    assert_eq!(out["nextVersion"], "1.3.0-beta.1");
+}
