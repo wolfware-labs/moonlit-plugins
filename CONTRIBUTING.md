@@ -51,7 +51,7 @@ goes over the network.
 cargo bench -p moonlit-plugin-github --features bench --bench github_bench
 
 # Run every benchmark once, as CI does
-cargo bench --workspace --features bench --bench '*' -- --test
+cargo bench --workspace --features bench --locked --no-fail-fast --bench '*' -- --test
 ```
 
 A PR that changes what a middleware does at run time adds a benchmark for it,
