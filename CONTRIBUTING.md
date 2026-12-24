@@ -25,7 +25,7 @@ cargo test --workspace
 # Optional: end-to-end tests that drive the real Moonlit CLI
 MOONLIT_BIN=/path/to/moonlit cargo test --workspace --features cli-e2e
 
-# Self-tests of the PR guard
+# Self-tests of the PR guard and the plugin lists (Python 3.11 or later)
 python3 -m unittest discover -s .github/scripts -p 'test_*.py'
 ```
 
@@ -39,6 +39,26 @@ enabled, you do not need to change anything.
 - For every new middleware, an engine-level test in
   `<plugin>/tests/<plugin>_plugin.rs`.
 - A `cli-e2e` test when behaviour visible through `moonlit run` changes.
+
+## Benchmarks
+
+A plugin's benchmarks are in `<plugin>/benches/<plugin>_bench.rs`. They time a
+middleware's own work on scripted host replies: no process starts and nothing
+goes over the network.
+
+```sh
+# Measure one plugin
+cargo bench -p moonlit-plugin-github --features bench --bench github_bench
+
+# Run every benchmark once, as CI does
+cargo bench --workspace --features bench --locked --no-fail-fast --bench '*' -- --test
+```
+
+A PR that changes what a middleware does at run time adds a benchmark for it,
+or names the one that already covers it. To give a plugin its first benchmark,
+copy these parts of `github/`: the `rlib` crate type, the `criterion`
+dev-dependency, the `bench` feature and the `[[bench]]` entry in `Cargo.toml`,
+the `bench` module in `src/lib.rs`, and the file in `benches/`.
 
 ## PR titles
 
