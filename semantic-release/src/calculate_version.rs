@@ -387,4 +387,66 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn invalid_initial_version_fails_and_is_named() {
+        let c = cfg(serde_json::json!({
+            "initialVersion": "x",
+            "commits": [commit("abc1234def", "feat", "2026-01-01T00:00:00Z")]
+        }));
+        assert_eq!(
+            failure_message(c),
+            "Invalid initialVersion 'x': unexpected character 'x' while parsing major version number"
+        );
+    }
+
+    #[test]
+    fn invalid_base_version_fails_and_is_named() {
+        let c = cfg(serde_json::json!({
+            "baseVersion": "x",
+            "commits": [commit("abc1234def", "feat", "2026-01-01T00:00:00Z")]
+        }));
+        assert_eq!(
+            failure_message(c),
+            "Invalid baseVersion 'x': unexpected character 'x' while parsing major version number"
+        );
+    }
+
+    #[test]
+    fn build_metadata_is_not_checked_when_no_version_results() {
+        let c = cfg(serde_json::json!({
+            "baseVersion": "1.2.3",
+            "commits": [commit("abc_123", "chore", "2026-01-01T00:00:00Z")]
+        }));
+        let w = ctx_run(&SrShared::default(), c);
+        assert!(w.successful, "failed: {:?}", w.error_message);
+        assert_eq!(outputs(w)["hasNewVersion"], serde_json::json!(false));
+    }
+
+    #[test]
+    fn first_invalid_label_in_key_order_is_reported_before_the_versions() {
+        let c = cfg(serde_json::json!({
+            "baseVersion": "x", "branch": "main",
+            "prereleaseMappings": { "b": "beta_2", "a": "beta_1" },
+            "commits": [commit("abc1234def", "feat", "2026-01-01T00:00:00Z")]
+        }));
+        assert_eq!(
+            failure_message(c),
+            "Invalid prerelease label 'beta_1': unexpected character in pre-release identifier"
+        );
+    }
+
+    #[test]
+    fn a_label_of_only_spaces_is_stable() {
+        let c = cfg(serde_json::json!({
+            "baseVersion": "1.2.3", "branch": "develop",
+            "prereleaseMappings": { "develop": "  " },
+            "commits": [commit("abc1234def", "feat", "2026-01-01T00:00:00Z")]
+        }));
+        let w = ctx_run(&SrShared::default(), c);
+        assert!(w.successful, "failed: {:?}", w.error_message);
+        let out = outputs(w);
+        assert_eq!(out["nextVersion"], "1.3.0");
+        assert_eq!(out["isPrerelease"], serde_json::json!(false));
+    }
 }
