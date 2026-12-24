@@ -99,3 +99,18 @@ an App token, so they satisfy "require signed commits" with no signing key in CI
 Output: `sha`, `url` of the new commit.
 
 Permissions: `network: ["api.github.com"]`, `exec: ["git"]`, `filesystem: read-only`.
+
+## `write-variables`
+
+Appends step outputs and environment variables for later steps of the job.
+
+| Input | Type | Description |
+| --- | --- | --- |
+| `output` | map of strings | Written to `$GITHUB_OUTPUT`. A key starts with a letter or `_` and holds only letters, digits, `_` and `-`. |
+| `environment` | map of strings | Written to `$GITHUB_ENV`. A key starts with a letter or `_` and holds only letters, digits and `_`. |
+
+The step fails before it writes anything when a key breaks these rules, when a
+single-line value has a carriage return, or when a multi-line value has a line
+that holds only `EOF`, with or without whitespace around it.
+
+Permissions: `exec: ["sh"]`, `env: ["GITHUB_*"]`.

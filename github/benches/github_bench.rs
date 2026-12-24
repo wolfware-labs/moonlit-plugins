@@ -24,7 +24,20 @@ fn write_variables_step(config: &str) -> MockHost {
     host
 }
 
-/// A release's variables: 20 outputs, 5 environment variables and notes of 200 lines.
+/// Check that the step rejects an invalid key before it writes to the output file.
+fn refused_key_step(config: &str) {
+    let host = MockHost::new().with_env("GITHUB_OUTPUT", "/tmp/output");
+    let ctx = Context::new(&host, "/w".into(), "variables".into());
+    let input = from_json_value(config).expect("valid input");
+    let result = run(&WriteVariables, &ctx, input).into_wit();
+    assert!(!result.successful);
+    let message = result.error_message.expect("missing refusal message");
+    assert!(message.starts_with("Invalid variable name "), "{message}");
+    assert!(host.recorded_commands().is_empty());
+}
+
+/// A release with 20 outputs, 5 environment variables and 200 lines of notes,
+/// then a single output key with a line break.
 fn write_variables(c: &mut Criterion) {
     let map = |prefix: &str, count: usize| -> Map<String, Value> {
         (0..count)
@@ -45,6 +58,12 @@ fn write_variables(c: &mut Criterion) {
 
     c.bench_function("write_variables/release", |b| {
         b.iter(|| write_variables_step(black_box(&config)))
+    });
+
+    let refused = json!({ "output": { "bad\nPATH": "v" } }).to_string();
+    refused_key_step(&refused);
+    c.bench_function("write_variables/refused_key", |b| {
+        b.iter(|| refused_key_step(black_box(&refused)))
     });
 }
 
