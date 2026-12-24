@@ -172,7 +172,7 @@ fn linked_issues(prs: &[PrOut]) -> Vec<LinkedIssues> {
         .collect()
 }
 
-/// The warning for the issues of a pull request that are not in the result, if any.
+/// The warning for issues skipped while processing this pull request, if any.
 fn skipped_warning(pull_request: i64, absent: &[i64], left_out: usize) -> Option<String> {
     let mut reasons = Vec::new();
     if !absent.is_empty() {
@@ -188,13 +188,13 @@ fn skipped_warning(pull_request: i64, absent: &[i64], left_out: usize) -> Option
         return None;
     }
     Some(format!(
-        "Some issues linked by pull request #{pull_request} are not in the result: {}.",
+        "Some issues linked by pull request #{pull_request} were skipped: {}.",
         reasons.join("; ")
     ))
 }
 
 /// Looks up the issues that `prs` link. Returns them newest first, with a warning for
-/// each pull request that links an issue left out of the result.
+/// each pull request for which the lookup skipped an issue.
 fn look_up_issues(
     ctx: &Context,
     token: &str,
@@ -667,7 +667,7 @@ mod tests {
             assert_eq!(found.issues, [(2, 1)], "{status}");
             assert_eq!(
                 found.warnings,
-                ["Some issues linked by pull request #1 are not in the result: GitHub did not return #1."],
+                ["Some issues linked by pull request #1 were skipped: GitHub did not return #1."],
                 "{status}"
             );
         }
@@ -695,7 +695,7 @@ mod tests {
         assert_eq!(found.requests, 1 + 51);
         assert_eq!(
             found.warnings,
-            ["Some issues linked by pull request #2 are not in the result: the limit of 50 per pull request left out 1."]
+            ["Some issues linked by pull request #2 were skipped: the limit of 50 per pull request left out 1."]
         );
     }
 
@@ -709,7 +709,7 @@ mod tests {
         assert_eq!(found.requests, 1 + 50);
         assert_eq!(
             found.warnings,
-            ["Some issues linked by pull request #1 are not in the result: GitHub did not return #1; the limit of 50 per pull request left out 451."]
+            ["Some issues linked by pull request #1 were skipped: GitHub did not return #1; the limit of 50 per pull request left out 451."]
         );
     }
 }
