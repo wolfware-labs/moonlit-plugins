@@ -33,6 +33,10 @@ A program the plugin runs is a native process with the user's own access. The pl
 | Variable | Grant it when |
 | --- | --- |
 | `NUGET_API_KEY` | the pipeline uses `push`, which sets it on `dotnet` to the `apiKey` input or the configured key. |
+| the proxy variables your host sets, such as `HTTPS_PROXY`, `https_proxy` or `NO_PROXY` | restore or `push` needs a proxy. Names match case, so grant each one exactly as your host spells it. |
+| `NuGetPackageSourceCredentials_<name>`, or any `NAME` a `nuget.config` reads as `%NAME%` | a private feed takes its credentials from the environment. |
+
+A credential you grant, including a proxy URL that holds a user name and password, reaches every `dotnet` command this plugin entry runs, project code included. Give it the least access the pipeline needs: read-only, unless `push` itself uses it.
 
 Moonlit fills `$(NUGET_API_KEY)` in the example above from the host variable `MOONLIT_NUGET_API_KEY`, or from `NUGET_API_KEY` in the `.env` file of the working directory. Do not also set a plain `NUGET_API_KEY` on the host: the grant would pass it to every `dotnet` command this plugin entry runs, including the project code that `build`, `pack` and `test` run.
 
