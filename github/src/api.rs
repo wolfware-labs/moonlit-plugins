@@ -65,7 +65,14 @@ fn next_link(resp: &Response) -> Result<Option<String>, String> {
 /// GET `path` (relative to the API base), following pagination. Accumulates
 /// each page's JSON array. The listing fails if it needs more than `MAX_PAGES` pages.
 /// The error names the inputs of `related-items`, the only caller.
-pub fn get_paginated(ctx: &Context, token: &str, path: &str) -> Result<Vec<Value>, String> {
+/// `is_last` sees each page; when it returns true, that page is kept and no further
+/// page is requested.
+pub fn get_paginated(
+    ctx: &Context,
+    token: &str,
+    path: &str,
+    is_last: impl Fn(&[Value]) -> bool,
+) -> Result<Vec<Value>, String> {
     let sep = if path.contains('?') { '&' } else { '?' };
     let mut url = format!("{BASE}{path}{sep}per_page=100");
     let mut out = Vec::new();
@@ -73,7 +80,11 @@ pub fn get_paginated(ctx: &Context, token: &str, path: &str) -> Result<Vec<Value
         let resp = auth(ctx.http().get(url.as_str()), token).send()?;
         check_status(&resp)?;
         let page: Vec<Value> = resp.json()?;
+        let done = is_last(&page);
         out.extend(page);
+        if done {
+            return Ok(out);
+        }
         match next_link(&resp)? {
             Some(next) => url = next,
             None => return Ok(out),
@@ -111,7 +122,7 @@ mod tests {
     fn get_attaches_canonical_headers_and_per_page() {
         let host = MockHost::new().with_http_response(200, b"[]");
         let ctx = Context::new(&host, "/w".into(), "s".into());
-        let _ = get_paginated(&ctx, "tok", "/repos/o/r/pulls?state=all").unwrap();
+        let _ = get_paginated(&ctx, "tok", "/repos/o/r/pulls?state=all", |_| false).unwrap();
         let reqs = host.recorded_requests();
         assert_eq!(reqs[0].authority, "api.github.com");
         assert_eq!(
@@ -143,7 +154,7 @@ mod tests {
             )
             .with_http_response(200, b"[{\"number\":2}]");
         let ctx = Context::new(&host, "/w".into(), "s".into());
-        let items = get_paginated(&ctx, "tok", "/x").unwrap();
+        let items = get_paginated(&ctx, "tok", "/x", |_| false).unwrap();
         assert_eq!(items.len(), 2);
         assert_eq!(host.recorded_requests().len(), 2);
         assert_eq!(host.recorded_requests()[1].path_with_query, "/x?page=2");
@@ -153,7 +164,7 @@ mod tests {
     fn auth_error_maps_401() {
         let host = MockHost::new().with_http_response(401, b"{}");
         let ctx = Context::new(&host, "/w".into(), "s".into());
-        let e = match get_paginated(&ctx, "tok", "/x") {
+        let e = match get_paginated(&ctx, "tok", "/x", |_| false) {
             Ok(_) => panic!("401 must be an error"),
             Err(e) => e,
         };
@@ -189,7 +200,7 @@ mod tests {
     fn refused(link: &str) -> (String, usize) {
         let host = page_with_link(MockHost::new(), link);
         let ctx = Context::new(&host, "/w".into(), "s".into());
-        let e = match get_paginated(&ctx, "tok", "/x") {
+        let e = match get_paginated(&ctx, "tok", "/x", |_| false) {
             Ok(_) => panic!("{link} must be an error"),
             Err(e) => e,
         };
@@ -249,7 +260,7 @@ mod tests {
         )
         .with_http_response(200, b"[]");
         let ctx = Context::new(&host, "/w".into(), "s".into());
-        get_paginated(&ctx, "tok", "/x").unwrap();
+        get_paginated(&ctx, "tok", "/x", |_| false).unwrap();
         assert_eq!(host.recorded_requests()[1].path_with_query, "/x?page=3");
     }
 
@@ -259,7 +270,7 @@ mod tests {
             page_with_link(host, "<https://api.github.com/x?page=1>; rel=\"next\"")
         });
         let ctx = Context::new(&host, "/w".into(), "s".into());
-        let e = match get_paginated(&ctx, "tok", "/x") {
+        let e = match get_paginated(&ctx, "tok", "/x", |_| false) {
             Ok(_) => panic!("a cycle must fail"),
             Err(e) => e,
         };
@@ -278,6 +289,9 @@ mod tests {
             })
             .with_http_response(200, b"[{\"number\":1}]");
         let ctx = Context::new(&host, "/w".into(), "s".into());
-        assert_eq!(get_paginated(&ctx, "tok", "/x").unwrap().len(), 50);
+        assert_eq!(
+            get_paginated(&ctx, "tok", "/x", |_| false).unwrap().len(),
+            50
+        );
     }
 }

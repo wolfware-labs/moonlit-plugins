@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use chrono::{DateTime, TimeDelta, Utc};
 use moonlit_pdk::prelude::*;
 use serde::Serialize;
 use serde_json::Value;
@@ -15,6 +16,10 @@ use crate::context::resolve_context;
 struct CommitRef {
     /// Commit SHA to find related pull requests and issues for.
     sha: String,
+    /// Commit date in RFC 3339, as `git.commits` publishes it. When every commit has
+    /// a valid RFC 3339 date, the lookup stops after the first page whose last pull
+    /// request was updated more than a day before the oldest commit.
+    date: Option<String>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -112,6 +117,21 @@ fn referenced_issues(body: &str) -> Vec<i64> {
         .collect()
 }
 
+fn parse_time(text: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(text).ok().map(|t| t.to_utc())
+}
+
+/// The earliest last update a matching pull request can have. Merging updates a
+/// pull request, so it is never older than its commit; the day of slack covers a
+/// skewed clock. `None` when a commit has no readable date.
+fn oldest_update(commits: &[CommitRef]) -> Option<DateTime<Utc>> {
+    let dates: Option<Vec<DateTime<Utc>>> = commits
+        .iter()
+        .map(|c| parse_time(c.date.as_deref()?))
+        .collect();
+    dates?.into_iter().min().map(|t| t - TimeDelta::days(1))
+}
+
 #[derive(Default)]
 pub struct RelatedItems;
 
@@ -131,18 +151,32 @@ impl Middleware for RelatedItems {
             Err(f) => return f,
         };
         let token = ctx.plugin_config::<GithubPluginConfig>().token.clone();
+        let oldest = oldest_update(&cfg.commits);
         let shas: HashSet<String> = cfg.commits.into_iter().map(|c| c.sha).collect();
 
         let mut prs: Vec<PrOut> = Vec::new();
         if cfg.include_pull_requests {
+            // Newest update first, so the first page that ends before `oldest` is
+            // the last useful one.
+            let predates = |page: &[Value]| {
+                let last = page
+                    .last()
+                    .and_then(|pr| parse_time(pr["updated_at"].as_str()?));
+                matches!((last, oldest), (Some(last), Some(oldest)) if last < oldest)
+            };
             let raw = match api::get_paginated(
                 ctx,
                 &token,
-                &format!("/repos/{}/{}/pulls?state=all", context.owner, context.repo),
+                &format!(
+                    "/repos/{}/{}/pulls?state=closed&sort=updated&direction=desc",
+                    context.owner, context.repo
+                ),
+                predates,
             ) {
                 Ok(v) => v,
                 Err(e) => return MiddlewareResult::failure(e),
             };
+            let mut seen_prs: HashSet<i64> = HashSet::new();
             prs = raw
                 .iter()
                 .map(map_pr)
@@ -152,6 +186,7 @@ impl Middleware for RelatedItems {
                         .map(|s| shas.contains(s))
                         .unwrap_or(false)
                 })
+                .filter(|p| seen_prs.insert(p.number))
                 .collect();
             prs.sort_by(|a, b| b.created_at.cmp(&a.created_at));
         }
@@ -250,7 +285,10 @@ mod tests {
         let pc = GithubPluginConfig { token: "t".into() };
         let ctx = ctx_with(&host, &shared, &pc);
         let cfg = RelatedItemsInput {
-            commits: vec![CommitRef { sha: "aaa".into() }],
+            commits: vec![CommitRef {
+                sha: "aaa".into(),
+                date: None,
+            }],
             include_pull_requests: true,
             include_issues: false,
         };
@@ -279,7 +317,10 @@ mod tests {
         let pc = GithubPluginConfig { token: "t".into() };
         let ctx = ctx_with(&host, &shared, &pc);
         let cfg = RelatedItemsInput {
-            commits: vec![CommitRef { sha: "aaa".into() }],
+            commits: vec![CommitRef {
+                sha: "aaa".into(),
+                date: None,
+            }],
             include_pull_requests: true,
             include_issues: true,
         };
@@ -290,5 +331,111 @@ mod tests {
         assert_eq!(issues.as_array().unwrap().len(), 1);
         assert_eq!(issues[0]["number"], 42);
         assert_eq!(issues[0]["pullRequestNumber"], 7);
+    }
+
+    fn pull(number: i64, sha: &str, updated_at: &str) -> Value {
+        serde_json::json!({
+            "number": number, "title": "t", "body": "", "state": "closed",
+            "created_at": "2025-01-01T00:00:00Z", "updated_at": updated_at,
+            "merged_at": updated_at, "merge_commit_sha": sha,
+        })
+    }
+
+    /// Runs the step on commits given as `(sha, date)`; each page but the last links to a next one.
+    /// Returns the PR numbers and the request paths.
+    fn listed(commits: &[(&str, Option<&str>)], pages: &[Vec<Value>]) -> (Vec<i64>, Vec<String>) {
+        let mut host = MockHost::new().with_process_result(0, vec![origin()]);
+        for (i, page) in pages.iter().enumerate() {
+            let headers = if i + 1 < pages.len() {
+                let next = format!("<https://api.github.com/next?page={}>; rel=\"next\"", i + 2);
+                vec![("link".to_string(), next)]
+            } else {
+                Vec::new()
+            };
+            host =
+                host.with_http_response_headers(200, headers, &serde_json::to_vec(page).unwrap());
+        }
+        let shared = GithubShared::default();
+        let pc = GithubPluginConfig { token: "t".into() };
+        let ctx = ctx_with(&host, &shared, &pc);
+        let cfg = RelatedItemsInput {
+            commits: commits
+                .iter()
+                .map(|(sha, date)| {
+                    serde_json::from_value(serde_json::json!({ "sha": sha, "date": date })).unwrap()
+                })
+                .collect(),
+            include_pull_requests: true,
+            include_issues: false,
+        };
+        let w = run(&RelatedItems, &ctx, cfg).into_wit();
+        assert!(w.successful, "{:?}", w.error_message);
+        let m: std::collections::HashMap<_, _> = w.output.into_iter().collect();
+        let prs: Vec<Value> = m
+            .get("prs")
+            .map(|prs| serde_json::from_str(prs).unwrap())
+            .unwrap_or_default();
+        let numbers = prs
+            .iter()
+            .map(|pr| pr["number"].as_i64().unwrap())
+            .collect();
+        let paths = host
+            .recorded_requests()
+            .into_iter()
+            .map(|r| r.path_with_query)
+            .collect();
+        (numbers, paths)
+    }
+
+    #[test]
+    fn lists_closed_pull_requests_by_newest_update() {
+        let (_, paths) = listed(&[("aaa", None)], &[vec![]]);
+        assert_eq!(
+            paths,
+            ["/repos/o/r/pulls?state=closed&sort=updated&direction=desc&per_page=100"]
+        );
+    }
+
+    #[test]
+    fn stops_after_the_page_that_predates_the_oldest_commit() {
+        // The oldest commit is 2026-01-31T23:00:00Z, so the bound is 2026-01-30T23:00:00Z.
+        let commits = [
+            ("aaa", Some("2026-02-10T00:00:00Z")),
+            ("bbb", Some("2026-02-01T01:00:00+02:00")),
+        ];
+        let (numbers, paths) = listed(
+            &commits,
+            &[
+                vec![pull(1, "aaa", "2026-01-30T23:00:00Z")], // on the bound: go on
+                vec![
+                    pull(2, "bbb", "2026-01-30T23:00:00Z"),
+                    pull(3, "zzz", "2026-01-30T22:59:59Z"), // before it: last page
+                ],
+                vec![pull(4, "aaa", "2026-01-01T00:00:00Z")],
+            ],
+        );
+        assert_eq!(paths.len(), 2);
+        assert_eq!(numbers, [1, 2]);
+    }
+
+    #[test]
+    fn a_commit_without_a_readable_date_lists_every_page() {
+        for date in [None, Some(""), Some("yesterday")] {
+            let commits = [("aaa", Some("2026-02-01T00:00:00Z")), ("bbb", date)];
+            let old = "2020-01-01T00:00:00Z";
+            let (numbers, paths) = listed(
+                &commits,
+                &[vec![pull(1, "zzz", old)], vec![pull(2, "bbb", old)]],
+            );
+            assert_eq!(paths.len(), 2, "{date:?}");
+            assert_eq!(numbers, [2], "{date:?}");
+        }
+    }
+
+    #[test]
+    fn pull_request_repeated_on_the_next_page_is_kept_once() {
+        let page = || vec![pull(1, "aaa", "2026-02-01T00:00:00Z")];
+        let (numbers, _) = listed(&[("aaa", None)], &[page(), page()]);
+        assert_eq!(numbers, [1]);
     }
 }
