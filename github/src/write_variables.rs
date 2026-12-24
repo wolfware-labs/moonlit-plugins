@@ -5,19 +5,37 @@
 use std::collections::BTreeMap;
 
 use moonlit_pdk::prelude::*;
+use regex::Regex;
 
 #[derive(Deserialize, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WriteVariablesInput {
-    /// Key/value pairs appended to the file at `$GITHUB_OUTPUT`.
+    /// Key/value pairs appended to the file at `$GITHUB_OUTPUT`. A key starts with a
+    /// letter or `_` and holds only letters, digits, `_` and `-`.
     output: BTreeMap<String, String>,
-    /// Key/value pairs appended to the file at `$GITHUB_ENV`.
+    /// Key/value pairs appended to the file at `$GITHUB_ENV`. A key starts with a
+    /// letter or `_` and holds only letters, digits and `_`.
     environment: BTreeMap<String, String>,
 }
 
-fn render_lines(map: &BTreeMap<String, String>) -> Result<String, String> {
+/// The names GitHub accepts for a step output.
+const OUTPUT_KEY: &str = "[A-Za-z_][A-Za-z0-9_-]*";
+/// The names a shell can read as a variable.
+const ENVIRONMENT_KEY: &str = "[A-Za-z_][A-Za-z0-9_]*";
+
+/// Render one map as runner file directives. Every key must match `key_pattern` in
+/// full: a line break, `=` or `<<` in a key would add directives of its own.
+fn render_lines(map: &BTreeMap<String, String>, key_pattern: &str) -> Result<String, String> {
+    let key_re = Regex::new(&format!("^{key_pattern}$")).unwrap();
     let mut s = String::new();
     for (k, v) in map {
+        if !key_re.is_match(k) {
+            // Escaped, so a line break in the key cannot start a new log line.
+            return Err(format!(
+                "Invalid variable name '{}' (must match {key_pattern}).",
+                k.escape_debug()
+            ));
+        }
         if v.contains('\n') {
             // Refuse heredoc delimiter smuggling: a value line equal to the
             // delimiter would close the heredoc early, letting the remaining
@@ -29,6 +47,10 @@ fn render_lines(map: &BTreeMap<String, String>) -> Result<String, String> {
                 ));
             }
             s.push_str(&format!("{k}<<EOF\n{v}\nEOF\n"));
+        } else if v.contains('\r') {
+            return Err(format!(
+                "Refusing to write '{k}': single-line value contains a carriage return."
+            ));
         } else {
             s.push_str(&format!("{k}={v}\n"));
         }
@@ -36,18 +58,19 @@ fn render_lines(map: &BTreeMap<String, String>) -> Result<String, String> {
     Ok(s)
 }
 
-fn append<T>(
-    ctx: &Context,
-    var: &str,
-    map: &BTreeMap<String, String>,
-) -> Result<(), MiddlewareResult<T>> {
+/// Render `output` and `environment`, so a refused entry in either stops the step
+/// before it writes to a file.
+fn render(cfg: &WriteVariablesInput) -> Result<(String, String), String> {
+    Ok((
+        render_lines(&cfg.output, OUTPUT_KEY)?,
+        render_lines(&cfg.environment, ENVIRONMENT_KEY)?,
+    ))
+}
+
+fn append<T>(ctx: &Context, var: &str, content: String) -> Result<(), MiddlewareResult<T>> {
     let path = match ctx.env().var(var) {
         Some(p) if !p.is_empty() => p,
         _ => return Err(MiddlewareResult::failure(format!("{var} is not set."))),
-    };
-    let content = match render_lines(map) {
-        Ok(c) => c,
-        Err(e) => return Err(MiddlewareResult::failure(e)),
     };
     match ctx
         .command("sh")
@@ -77,13 +100,17 @@ impl Middleware for WriteVariables {
     type Output = NoOutput;
 
     fn execute(&self, ctx: &Context, cfg: Self::Input) -> MiddlewareResult<Self::Output> {
-        if !cfg.output.is_empty() {
-            if let Err(f) = append(ctx, "GITHUB_OUTPUT", &cfg.output) {
+        let (output, environment) = match render(&cfg) {
+            Ok(rendered) => rendered,
+            Err(e) => return MiddlewareResult::failure(e),
+        };
+        if !output.is_empty() {
+            if let Err(f) = append(ctx, "GITHUB_OUTPUT", output) {
                 return f;
             }
         }
-        if !cfg.environment.is_empty() {
-            if let Err(f) = append(ctx, "GITHUB_ENV", &cfg.environment) {
+        if !environment.is_empty() {
+            if let Err(f) = append(ctx, "GITHUB_ENV", environment) {
                 return f;
             }
         }
@@ -105,6 +132,39 @@ mod tests {
                 .collect(),
             environment: BTreeMap::new(),
         }
+    }
+
+    fn cfg_env(pairs: &[(&str, &str)]) -> WriteVariablesInput {
+        WriteVariablesInput {
+            output: BTreeMap::new(),
+            environment: cfg_out(pairs).output,
+        }
+    }
+
+    /// The failure message of a step that must stop before any host command.
+    fn refusal(cfg: WriteVariablesInput) -> String {
+        let host = MockHost::new()
+            .with_env("GITHUB_OUTPUT", "/tmp/out")
+            .with_env("GITHUB_ENV", "/tmp/env");
+        let ctx = Context::new(&host, "/w".into(), "s".into());
+        let w = run(&WriteVariables, &ctx, cfg).into_wit();
+        let message = w.error_message.expect("the step must fail");
+        assert!(host.recorded_commands().is_empty(), "wrote: {message}");
+        message
+    }
+
+    /// What the step sends to the file when it writes `output` only.
+    fn written(pairs: &[(&str, &str)]) -> Option<String> {
+        let host = MockHost::new()
+            .with_env("GITHUB_OUTPUT", "/tmp/out")
+            .with_process_result(0, vec![]);
+        let ctx = Context::new(&host, "/w".into(), "s".into());
+        assert!(
+            run(&WriteVariables, &ctx, cfg_out(pairs))
+                .into_wit()
+                .successful
+        );
+        host.recorded_commands()[0].stdin.clone()
     }
 
     #[test]
@@ -173,5 +233,78 @@ mod tests {
         );
         // Refused before any host command ran.
         assert!(host.recorded_commands().is_empty());
+    }
+
+    #[test]
+    fn key_that_is_not_a_plain_name_is_refused() {
+        for (key, shown) in [
+            ("", ""),
+            ("bad\nPATH", "bad\\nPATH"),
+            ("trailing\n", "trailing\\n"),
+            ("bad\rPATH", "bad\\rPATH"),
+            ("a=b", "a=b"),
+            ("a<<EOF", "a<<EOF"),
+            ("a b", "a b"),
+            ("a.b", "a.b"),
+            ("1a", "1a"),
+            ("-a", "-a"),
+            ("é", "é"),
+        ] {
+            assert_eq!(
+                refusal(cfg_out(&[(key, "v")])),
+                format!("Invalid variable name '{shown}' (must match [A-Za-z_][A-Za-z0-9_-]*).")
+            );
+            assert_eq!(
+                refusal(cfg_env(&[(key, "v")])),
+                format!("Invalid variable name '{shown}' (must match [A-Za-z_][A-Za-z0-9_]*).")
+            );
+        }
+    }
+
+    #[test]
+    fn output_key_may_hold_a_hyphen() {
+        assert_eq!(
+            written(&[("image-tag", "v"), ("_a1", "v")]).as_deref(),
+            Some("_a1=v\nimage-tag=v\n")
+        );
+    }
+
+    #[test]
+    fn environment_key_with_a_hyphen_is_refused() {
+        assert_eq!(
+            refusal(cfg_env(&[("image-tag", "v")])),
+            "Invalid variable name 'image-tag' (must match [A-Za-z_][A-Za-z0-9_]*)."
+        );
+    }
+
+    #[test]
+    fn single_line_value_with_a_carriage_return_is_refused() {
+        for value in ["\r", "1.2.3\r", "a\rPATH=/evil"] {
+            assert_eq!(
+                refusal(cfg_out(&[("version", value)])),
+                "Refusing to write 'version': single-line value contains a carriage return.",
+                "{value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn multiline_value_keeps_its_crlf_line_ends() {
+        assert_eq!(
+            written(&[("notes", "a\r\nb")]).as_deref(),
+            Some("notes<<EOF\na\r\nb\nEOF\n")
+        );
+    }
+
+    #[test]
+    fn refused_environment_entry_leaves_the_output_file_alone() {
+        let cfg = WriteVariablesInput {
+            environment: cfg_env(&[("a b", "v")]).environment,
+            ..cfg_out(&[("version", "1.2.3")])
+        };
+        assert_eq!(
+            refusal(cfg),
+            "Invalid variable name 'a b' (must match [A-Za-z_][A-Za-z0-9_]*)."
+        );
     }
 }
