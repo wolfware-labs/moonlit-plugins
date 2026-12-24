@@ -73,8 +73,8 @@ Finds the newest tag matching a pattern and remembers its commit SHA so a later 
 
 | Input | Type | Description |
 | --- | --- | --- |
-| `prefix` | string | Text stripped from the front of a matched tag before the version (e.g. `v`). |
-| `suffix` | string | Text stripped from the end of a matched tag after the version. |
+| `prefix` | string | Plain text a tag must start with, in any case, stripped from `name` (e.g. `v`). |
+| `suffix` | string | Plain text a tag must end with, in any case, stripped from `name`. |
 | `pattern` | string | Regex the tag core (between prefix and suffix) must match. Defaults to a semver `X.Y.Z` pattern. |
 
 Output: `name`, `fullName`, `commitSha`. All are absent, with a warning, when no tag matched.

@@ -10,8 +10,22 @@ import argparse
 import re
 import subprocess
 import sys
+import tomllib
+from pathlib import Path
 
-PLUGINS = ["docker", "dotnet", "git", "github", "gitlab", "moonlit", "nodejs", "semantic-release", "slack"]
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def plugins_in(root):
+    """The workspace members that build a component, which is what makes a crate a plugin."""
+    def manifest(folder):
+        return tomllib.loads((folder / "Cargo.toml").read_text(encoding="utf-8"))
+
+    members = manifest(root)["workspace"]["members"]
+    return sorted(m for m in members if "cdylib" in manifest(root / m).get("lib", {}).get("crate-type", []))
+
+
+PLUGINS = plugins_in(ROOT)
 OTHER_SCOPES = ["ci", "deps", "docs", "repo", "test-support"]
 TYPES = ["feat", "fix", "perf", "refactor", "docs", "test", "build", "ci", "chore", "revert"]
 BOTS = {"dependabot[bot]", "github-actions[bot]"}
