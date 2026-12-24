@@ -1,0 +1,123 @@
+//! The github middlewares' own work: configuration JSON in, scripted host replies, outputs out.
+//! Starting a process and waiting for the network are left out: they cost far more and vary.
+
+use std::hint::black_box;
+
+use criterion::{criterion_group, criterion_main, Criterion};
+use github::bench::{GithubPluginConfig, GithubShared, RelatedItems, WriteVariables};
+use moonlit_pdk::prelude::*;
+use moonlit_pdk::process::{OutputChunk, StdioStream};
+use moonlit_pdk::testing::{run, MockHost};
+use serde_json::{json, Map, Value};
+
+/// Runs `write-variables` once and returns the host, which holds what the step wrote.
+fn write_variables_step(config: &str) -> MockHost {
+    let host = MockHost::new()
+        .with_env("GITHUB_OUTPUT", "/tmp/output")
+        .with_env("GITHUB_ENV", "/tmp/env")
+        .with_process_result(0, vec![]) // append to $GITHUB_OUTPUT
+        .with_process_result(0, vec![]); // append to $GITHUB_ENV
+    let ctx = Context::new(&host, "/w".into(), "variables".into());
+    let input = from_json_value(config).expect("valid input");
+    let result = run(&WriteVariables, &ctx, input).into_wit();
+    assert!(result.successful, "{:?}", result.error_message);
+    host
+}
+
+/// A release's variables: 20 outputs, 5 environment variables and notes of 200 lines.
+fn write_variables(c: &mut Criterion) {
+    let map = |prefix: &str, count: usize| -> Map<String, Value> {
+        (0..count)
+            .map(|i| (format!("{prefix}_{i}"), json!(format!("1.2.{i}"))))
+            .collect()
+    };
+    let mut output = map("output", 20);
+    output.insert("notes".into(), json!("- fix a thing (#1)\n".repeat(200)));
+    let config = json!({ "output": output, "environment": map("ENV", 5) }).to_string();
+
+    let written: Vec<usize> = write_variables_step(&config)
+        .recorded_commands()
+        .iter()
+        .map(|command| command.stdin.as_deref().unwrap_or("").lines().count())
+        .collect();
+    // 20 outputs, then the heredoc: its two delimiter lines, 200 lines and a blank one.
+    assert_eq!(written, [20 + 203, 5]);
+
+    c.bench_function("write_variables/release", |b| {
+        b.iter(|| write_variables_step(black_box(&config)))
+    });
+}
+
+const PAGES: usize = 3;
+const PULLS_PER_PAGE: usize = 100;
+
+/// Page `page` (from 0) of the pull request listing, newest first, one update an hour.
+fn pull_request_page(page: usize) -> Vec<u8> {
+    let pulls: Vec<Value> = (0..PULLS_PER_PAGE)
+        .map(|i| {
+            let age = page * PULLS_PER_PAGE + i;
+            let updated = format!("2026-01-{:02}T{:02}:00:00Z", 28 - age / 24, 23 - age % 24);
+            json!({
+                "number": 1000 - age,
+                "title": format!("fix: change {age}"),
+                "body": format!("{}\n\nFixes #{}", "Some words. ".repeat(80), 5000 + age),
+                "state": "closed",
+                "created_at": updated,
+                "updated_at": updated,
+                "merged_at": updated,
+                "merge_commit_sha": format!("{age:040x}"),
+            })
+        })
+        .collect();
+    serde_json::to_vec(&pulls).expect("a JSON array")
+}
+
+/// Runs `related-items` once and returns the host, which holds the requests the step sent.
+fn related_items_step(config: &str, pages: &[Vec<u8>], issues: usize) -> MockHost {
+    let mut host = MockHost::new().with_process_result(
+        0,
+        vec![OutputChunk {
+            stream: StdioStream::Stdout,
+            text: "https://github.com/o/r.git".into(),
+        }],
+    );
+    for (i, page) in pages.iter().enumerate() {
+        let link = (i + 1 < pages.len()).then(|| {
+            let next = format!("<https://api.github.com/next?page={}>; rel=\"next\"", i + 2);
+            ("link".to_string(), next)
+        });
+        host = host.with_http_response_headers(200, link.into_iter().collect(), page);
+    }
+    for _ in 0..issues {
+        host = host.with_http_response(200, br#"{"number":1,"title":"t","state":"closed"}"#);
+    }
+    let shared = GithubShared::default();
+    let plugin = GithubPluginConfig { token: "t".into() };
+    let ctx = Context::new(&host, "/w".into(), "related".into())
+        .with_state(&shared)
+        .with_plugin_config(&plugin);
+    let input = from_json_value(config).expect("valid input");
+    let result = run(&RelatedItems, &ctx, input).into_wit();
+    assert!(result.successful, "{:?}", result.error_message);
+    host
+}
+
+/// 10 commits looked up in 300 pull requests on 3 full pages of the GitHub API.
+fn related_items(c: &mut Criterion) {
+    let pages: Vec<Vec<u8>> = (0..PAGES).map(pull_request_page).collect();
+    let commits: Vec<Value> = (0..10)
+        .map(|i| json!({ "sha": format!("{:040x}", i * 30) }))
+        .collect();
+    let config = json!({ "commits": commits }).to_string();
+
+    // One request a page, and one for the issue of each pull request that matched.
+    let sent = related_items_step(&config, &pages, commits.len()).recorded_requests();
+    assert_eq!(sent.len(), PAGES + commits.len());
+
+    c.bench_function("related_items/three_pages", |b| {
+        b.iter(|| related_items_step(black_box(&config), black_box(&pages), commits.len()))
+    });
+}
+
+criterion_group!(benches, write_variables, related_items);
+criterion_main!(benches);

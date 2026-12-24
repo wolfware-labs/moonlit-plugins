@@ -18,7 +18,9 @@ plugins:
       filesystem: read-only
 ```
 
-Every middleware runs `git remote get-url origin`; `commit-files` also runs `git rev-parse HEAD` when `expectedHeadSha` is unset; `write-variables` also runs `sh` and reads `$GITHUB_OUTPUT` / `$GITHUB_ENV` (`env: ["GITHUB_*"]`). `commit-files` reads working-tree files (`filesystem: read-only`) and calls the GraphQL API under `api.github.com`.
+`create-release`, `commit-files` and `related-items` (when given commits) use the origin URL from `git remote get-url origin`. The plugin caches the result for the run. `commit-files` also runs `git rev-parse HEAD` when `expectedHeadSha` is unset. `write-variables` runs `sh` and reads `$GITHUB_OUTPUT` / `$GITHUB_ENV` (`env: ["GITHUB_*"]`). `commit-files` reads working-tree files (`filesystem: read-only`) and calls the GraphQL API under `api.github.com`.
+
+The origin URL must have one of these forms: `http(s)://[user[:password]@]github.com/owner/repo`, `ssh://[user@]github.com[:port]/owner/repo` or `[user@]github.com:owner/repo`. An `ssh://` URL may also use the host `ssh.github.com`. A `.git` suffix and one trailing slash are optional. Any other form, such as a mirror's URL or a local path, fails with "Not a valid GitHub URL."
 
 Released independently; see the [releases](https://github.com/wolfware-labs/moonlit-plugins/releases?q=github-v) for versions.
 

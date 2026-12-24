@@ -6,6 +6,7 @@ use std::fs;
 use std::path::Path;
 
 use assert_cmd::Command;
+use predicates::str::contains;
 use tempfile::tempdir;
 
 /// Resolve the `moonlit` CLI binary: `$MOONLIT_BIN` if set, else `moonlit` on PATH.
@@ -76,4 +77,34 @@ fn moonlit_run_drives_git_plugin() {
         .arg(dir.path())
         .assert()
         .success();
+}
+
+#[test]
+fn moonlit_run_latest_tag_takes_the_prefix_as_plain_text() {
+    let dir = tempdir().unwrap();
+    setup(dir.path());
+    git(dir.path(), &["tag", "releaseXv9.9.9"]);
+    let yaml = format!(
+        "name: demo\n\
+         plugins:\n\
+         \x20 - name: git\n\
+         \x20   url: {url}\n\
+         \x20   permissions:\n\
+         \x20     exec: [git]\n\
+         stages:\n\
+         \x20 release:\n\
+         \x20   - name: tag\n\
+         \x20     run: git.latest-tag\n\
+         \x20     config:\n\
+         \x20       prefix: release.v\n",
+        url = git_wasm_url()
+    );
+    fs::write(dir.path().join("release.yml"), yaml).unwrap();
+
+    moonlit()
+        .args(["run", "--output", "plain", "-w"])
+        .arg(dir.path())
+        .assert()
+        .success()
+        .stderr(contains("No matching tags found."));
 }
