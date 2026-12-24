@@ -11,6 +11,10 @@ use crate::api;
 use crate::config::GithubPluginConfig;
 use crate::context::resolve_context;
 
+/// Most issues one run looks up, each with its own request. The numbers come from
+/// pull request bodies, which anyone who opens a pull request can write.
+const MAX_ISSUE_LOOKUPS: usize = 500;
+
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 struct CommitRef {
@@ -193,9 +197,8 @@ impl Middleware for RelatedItems {
 
         let mut issues: Vec<IssueOut> = Vec::new();
         if cfg.include_issues {
-            // A single issue GET returns a JSON *object*, so it uses `get_json`
-            // (not `get_paginated`, which expects an array).
             let mut seen: HashSet<i64> = HashSet::new();
+            let mut lookups: Vec<(i64, i64)> = Vec::new();
             for pr in &prs {
                 let refs = pr
                     .body
@@ -203,28 +206,40 @@ impl Middleware for RelatedItems {
                     .map(referenced_issues)
                     .unwrap_or_default();
                 for num in refs {
-                    if !seen.insert(num) {
-                        continue;
+                    if seen.insert(num) {
+                        lookups.push((num, pr.number));
                     }
-                    let v = match api::get_json(
-                        ctx,
-                        &token,
-                        &format!("/repos/{}/{}/issues/{num}", context.owner, context.repo),
-                    ) {
-                        Ok(v) => v,
-                        Err(e) => return MiddlewareResult::failure(e),
-                    };
-                    issues.push(IssueOut {
-                        number: v["number"].as_i64().unwrap_or(num),
-                        title: s(&v, "title"),
-                        body: opt(&v, "body"),
-                        state: s(&v, "state"),
-                        created_at: s(&v, "created_at"),
-                        updated_at: s(&v, "updated_at"),
-                        closed_at: opt(&v, "closed_at"),
-                        pull_request_number: pr.number,
-                    });
                 }
+            }
+            if lookups.len() > MAX_ISSUE_LOOKUPS {
+                return MiddlewareResult::failure(format!(
+                    "The pull requests link {} issues, and related-items looks up at most {MAX_ISSUE_LOOKUPS}. \
+                     Pass fewer commits, or set includeIssues to false.",
+                    lookups.len()
+                ));
+            }
+
+            // A single issue GET returns a JSON *object*, so it uses `get_json`
+            // (not `get_paginated`, which expects an array).
+            for (num, pr_number) in lookups {
+                let v = match api::get_json(
+                    ctx,
+                    &token,
+                    &format!("/repos/{}/{}/issues/{num}", context.owner, context.repo),
+                ) {
+                    Ok(v) => v,
+                    Err(e) => return MiddlewareResult::failure(e),
+                };
+                issues.push(IssueOut {
+                    number: v["number"].as_i64().unwrap_or(num),
+                    title: s(&v, "title"),
+                    body: opt(&v, "body"),
+                    state: s(&v, "state"),
+                    created_at: s(&v, "created_at"),
+                    updated_at: s(&v, "updated_at"),
+                    closed_at: opt(&v, "closed_at"),
+                    pull_request_number: pr_number,
+                });
             }
             issues.sort_by(|a, b| b.created_at.cmp(&a.created_at));
         }
@@ -437,5 +452,52 @@ mod tests {
         let page = || vec![pull(1, "aaa", "2026-02-01T00:00:00Z")];
         let (numbers, _) = listed(&[("aaa", None)], &[page(), page()]);
         assert_eq!(numbers, [1]);
+    }
+
+    /// Runs the step, issues included, on one matching pull request with this body and
+    /// `replies` scripted issues. Returns the error and the number of requests sent.
+    fn linked(body: &str, replies: usize) -> (Option<String>, usize) {
+        let mut pr = pull(1, "aaa", "2026-02-01T00:00:00Z");
+        pr["body"] = body.into();
+        let mut host = MockHost::new()
+            .with_process_result(0, vec![origin()])
+            .with_http_response(200, &serde_json::to_vec(&[pr]).unwrap());
+        for _ in 0..replies {
+            host = host.with_http_response(200, br#"{"number":1}"#);
+        }
+        let shared = GithubShared::default();
+        let pc = GithubPluginConfig { token: "t".into() };
+        let ctx = ctx_with(&host, &shared, &pc);
+        let cfg = RelatedItemsInput {
+            commits: vec![CommitRef {
+                sha: "aaa".into(),
+                date: None,
+            }],
+            include_pull_requests: true,
+            include_issues: true,
+        };
+        let w = run(&RelatedItems, &ctx, cfg).into_wit();
+        (w.error_message, host.recorded_requests().len())
+    }
+
+    fn fixes(count: usize) -> String {
+        (1..=count).map(|n| format!("Fixes #{n}\n")).collect()
+    }
+
+    #[test]
+    fn too_many_linked_issues_fail_before_the_first_lookup() {
+        let (error, requests) = linked(&fixes(501), 501);
+        assert_eq!(
+            error.as_deref(),
+            Some("The pull requests link 501 issues, and related-items looks up at most 500. Pass fewer commits, or set includeIssues to false.")
+        );
+        assert_eq!(requests, 1);
+    }
+
+    #[test]
+    fn repeated_issues_do_not_count_toward_the_limit() {
+        let (error, requests) = linked(&format!("{}Fixes #1", fixes(500)), 500);
+        assert_eq!(error, None);
+        assert_eq!(requests, 501);
     }
 }

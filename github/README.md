@@ -29,6 +29,29 @@ Released independently; see the [releases](https://github.com/wolfware-labs/moon
 Requires: `rustup target add wasm32-wasip2`. Verify with
 `moonlit plugin inspect target/wasm32-wasip2/release/github.wasm`.
 
+## `related-items`
+
+Finds the merged pull requests whose merge commit is in `commits`, and the issues they close.
+
+| Input | Type | Description |
+| --- | --- | --- |
+| `commits` | `{sha, date}`[] | Commits to look up, such as the `details` output of `git.commits`. `date` (RFC 3339) is optional. |
+| `includePullRequests` | bool | Include the pull requests. Defaults to true. |
+| `includeIssues` | bool | Include the issues those pull requests close. Defaults to true. |
+
+When every commit has a valid RFC 3339 date, the lookup stops after the first page whose
+last pull request was updated more than a day before the oldest commit.
+
+The step fails when the listing needs more than 50 pages of 100 pull requests, or
+when the pull requests link more than 500 issues. If that happens, pass fewer commits, each
+with its `date`, or turn a lookup off: `includeIssues: false` for the issues,
+`includePullRequests: false` for both.
+
+The pages are read one after the other while the repository is in use. A pull request that
+changes place in the list between two reads can be missing from the result.
+
+Output: `prs`, `pullRequests` (the same list), `issues`.
+
 ## `create-release`
 
 Creates a GitHub Release, then comments on and labels related PRs/issues.
