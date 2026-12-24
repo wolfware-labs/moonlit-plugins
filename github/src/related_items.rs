@@ -24,9 +24,9 @@ const MAX_ISSUES_PER_PULL_REQUEST: usize = 50;
 struct CommitRef {
     /// Commit SHA to find related pull requests and issues for.
     sha: String,
-    /// Commit date in RFC 3339, as `git.commits` publishes it. When every commit has
+    /// Author date in RFC 3339, as `git.commits` publishes it. When every commit has
     /// a valid RFC 3339 date, the lookup stops after the first page whose last pull
-    /// request was updated more than a day before the oldest commit.
+    /// request was updated more than a day before the oldest of these dates.
     date: Option<String>,
 }
 
@@ -129,9 +129,11 @@ fn parse_time(text: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(text).ok().map(|t| t.to_utc())
 }
 
-/// The earliest last update a matching pull request can have. Merging updates a
-/// pull request, so it is never older than its commit; the day of slack covers a
-/// skewed clock. `None` when a commit has no readable date.
+/// An estimate of the earliest last update a matching pull request can have: the
+/// oldest author date, less a day. A commit is normally written before its pull
+/// request merges, and the merge updates the pull request. The day covers a clock that
+/// is up to a day fast, no more. An old date only lengthens the listing, up to the
+/// page cap. `None` when a commit has no readable date.
 fn oldest_update(commits: &[CommitRef]) -> Option<DateTime<Utc>> {
     let dates: Option<Vec<DateTime<Utc>>> = commits
         .iter()
@@ -502,7 +504,7 @@ mod tests {
 
     #[test]
     fn stops_after_the_page_that_predates_the_oldest_commit() {
-        // The oldest commit is 2026-01-31T23:00:00Z, so the bound is 2026-01-30T23:00:00Z.
+        // The oldest author date is 2026-01-31T23:00:00Z, so the bound is 2026-01-30T23:00:00Z.
         let commits = [
             ("aaa", Some("2026-02-10T00:00:00Z")),
             ("bbb", Some("2026-02-01T01:00:00+02:00")),
