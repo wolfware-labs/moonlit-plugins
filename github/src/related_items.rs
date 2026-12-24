@@ -288,6 +288,26 @@ mod tests {
     }
 
     #[test]
+    fn without_pull_requests_nothing_is_requested() {
+        let host = MockHost::new().with_process_result(0, vec![origin()]);
+        let shared = GithubShared::default();
+        let pc = GithubPluginConfig { token: "t".into() };
+        let ctx = ctx_with(&host, &shared, &pc);
+        let cfg = RelatedItemsInput {
+            commits: vec![CommitRef {
+                sha: "aaa".into(),
+                date: None,
+            }],
+            include_pull_requests: false,
+            include_issues: true,
+        };
+        let w = run(&RelatedItems, &ctx, cfg).into_wit();
+        assert!(w.successful, "{:?}", w.error_message);
+        assert!(w.output.is_empty());
+        assert!(host.recorded_requests().is_empty());
+    }
+
+    #[test]
     fn keeps_prs_matching_merge_commit_sha_and_emits_alias() {
         let pulls = br#"[
             {"number":7,"title":"a","body":"","state":"closed","created_at":"2026-02-01T00:00:00Z","updated_at":"x","merged_at":"y","merge_commit_sha":"aaa"},
@@ -448,22 +468,53 @@ mod tests {
     }
 
     #[test]
+    fn a_page_without_a_last_update_does_not_stop_the_listing() {
+        let mut undated = pull(1, "zzz", "");
+        undated["updated_at"] = Value::Null;
+        for first_page in [vec![], vec![undated]] {
+            let (numbers, paths) = listed(
+                &[("aaa", Some("2026-02-01T00:00:00Z"))],
+                &[first_page, vec![pull(2, "aaa", "2026-02-01T00:00:00Z")]],
+            );
+            assert_eq!(paths.len(), 2);
+            assert_eq!(numbers, [2]);
+        }
+    }
+
+    #[test]
     fn pull_request_repeated_on_the_next_page_is_kept_once() {
         let page = || vec![pull(1, "aaa", "2026-02-01T00:00:00Z")];
         let (numbers, _) = listed(&[("aaa", None)], &[page(), page()]);
         assert_eq!(numbers, [1]);
     }
 
-    /// Runs the step, issues included, on one matching pull request with this body and
-    /// `replies` scripted issues. Returns the error and the number of requests sent.
-    fn linked(body: &str, replies: usize) -> (Option<String>, usize) {
-        let mut pr = pull(1, "aaa", "2026-02-01T00:00:00Z");
-        pr["body"] = body.into();
+    struct Linked {
+        error: Option<String>,
+        warnings: Vec<String>,
+        /// Each issue's number, and the number of the pull request it is credited to.
+        issues: Vec<(i64, i64)>,
+        requests: usize,
+    }
+
+    /// Runs the step, issues included, on one matching pull request per body. They are
+    /// numbered from 1 and each is created a day after the one before, so the last body
+    /// comes first in the output. The issue lookups get `statuses`, in order.
+    fn linked(bodies: &[String], statuses: &[u16]) -> Linked {
+        let prs: Vec<Value> = bodies
+            .iter()
+            .zip(1..)
+            .map(|(body, number)| {
+                let mut pr = pull(number, "aaa", "2026-02-01T00:00:00Z");
+                pr["body"] = body.as_str().into();
+                pr["created_at"] = format!("2026-01-{number:02}T00:00:00Z").into();
+                pr
+            })
+            .collect();
         let mut host = MockHost::new()
             .with_process_result(0, vec![origin()])
-            .with_http_response(200, &serde_json::to_vec(&[pr]).unwrap());
-        for _ in 0..replies {
-            host = host.with_http_response(200, br#"{"number":1}"#);
+            .with_http_response(200, &serde_json::to_vec(&prs).unwrap());
+        for status in statuses {
+            host = host.with_http_response(*status, b"{}");
         }
         let shared = GithubShared::default();
         let pc = GithubPluginConfig { token: "t".into() };
@@ -477,27 +528,63 @@ mod tests {
             include_issues: true,
         };
         let w = run(&RelatedItems, &ctx, cfg).into_wit();
-        (w.error_message, host.recorded_requests().len())
+        let m: std::collections::HashMap<_, _> = w.output.into_iter().collect();
+        let issues: Vec<Value> = m
+            .get("issues")
+            .map(|issues| serde_json::from_str(issues).unwrap())
+            .unwrap_or_default();
+        Linked {
+            error: w.error_message,
+            warnings: w.warnings,
+            issues: issues
+                .iter()
+                .map(|issue| {
+                    let number = |key: &str| issue[key].as_i64().unwrap();
+                    (number("number"), number("pullRequestNumber"))
+                })
+                .collect(),
+            requests: host.recorded_requests().len(),
+        }
     }
 
-    fn fixes(count: usize) -> String {
-        (1..=count).map(|n| format!("Fixes #{n}\n")).collect()
+    fn fixes(numbers: std::ops::RangeInclusive<usize>) -> String {
+        numbers.map(|n| format!("Fixes #{n}\n")).collect()
+    }
+
+    /// Ten pull requests that link 50 issues each: 1 to 50, 51 to 100, and so on.
+    fn five_hundred_issues() -> Vec<String> {
+        (0..10).map(|i| fixes(i * 50 + 1..=i * 50 + 50)).collect()
+    }
+
+    #[test]
+    fn an_issue_two_pull_requests_link_is_credited_to_the_first_in_the_output() {
+        let bodies = ["Fixes #5, fixes #6", "Fixes #5, fixes #7"].map(String::from);
+        let found = linked(&bodies, &[200; 3]);
+        assert_eq!(found.error, None);
+        assert_eq!(found.issues, [(5, 2), (7, 2), (6, 1)]);
+        assert_eq!(found.requests, 1 + 3);
     }
 
     #[test]
     fn too_many_linked_issues_fail_before_the_first_lookup() {
-        let (error, requests) = linked(&fixes(501), 501);
+        let mut bodies = five_hundred_issues();
+        bodies.push("Fixes #501".into());
+        let found = linked(&bodies, &[200; 501]);
         assert_eq!(
-            error.as_deref(),
+            found.error.as_deref(),
             Some("The pull requests link 501 issues, and related-items looks up at most 500. Pass fewer commits, or set includeIssues to false.")
         );
-        assert_eq!(requests, 1);
+        assert_eq!(found.requests, 1);
     }
 
     #[test]
-    fn repeated_issues_do_not_count_toward_the_limit() {
-        let (error, requests) = linked(&format!("{}Fixes #1", fixes(500)), 500);
-        assert_eq!(error, None);
-        assert_eq!(requests, 501);
+    fn repeated_issues_do_not_count_toward_the_limits() {
+        let mut bodies = five_hundred_issues();
+        // #51 repeats an issue of the second pull request; the last #1 repeats its own.
+        bodies[0] = format!("Fixes #51\n{}Fixes #1\n", bodies[0]);
+        let found = linked(&bodies, &[200; 500]);
+        assert_eq!(found.error, None);
+        assert_eq!(found.requests, 1 + 500);
+        assert!(found.warnings.is_empty(), "{:?}", found.warnings);
     }
 }
