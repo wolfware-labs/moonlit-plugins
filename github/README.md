@@ -31,6 +31,39 @@ Released independently; see the [releases](https://github.com/wolfware-labs/moon
 Requires: `rustup target add wasm32-wasip2`. Verify with
 `moonlit plugin inspect target/wasm32-wasip2/release/github.wasm`.
 
+## `related-items`
+
+Finds the merged pull requests whose merge commit is in `commits`, and the issues they close.
+
+| Input | Type | Description |
+| --- | --- | --- |
+| `commits` | `{sha, date}`[] | Commits to look up, such as the `details` output of `git.commits`. `date`, the author date in RFC 3339, is optional. |
+| `includePullRequests` | bool | Include the pull requests. Defaults to true. |
+| `includeIssues` | bool | Include the issues those pull requests close. Defaults to true. |
+
+When every commit has a valid RFC 3339 date, the lookup stops after the first page whose
+last pull request was updated more than a day before the oldest date. `git.commits`
+publishes the author date, so a commit written long before its merge makes the listing
+longer. A date more than a day later than the merge can leave the pull request out.
+
+The step fails when the listing needs more than 50 pages of 100 pull requests, or
+when the pull requests link more than 500 issues, counting at most 50 for each one. If
+that happens, pass fewer commits, each with its `date`, or turn a lookup off:
+`includeIssues: false` for the issues, `includePullRequests: false` for both.
+
+Only three HTTP responses make the step skip an issue with a warning. They are
+301 (moved), 404 (not found or inaccessible with the token) and 410 (deleted).
+Any other lookup error, including HTTP 403, fails the step.
+
+For each pull request, the step looks up the first 50 distinct issues that it has
+not already looked up. It warns about the rest. If a later pull request links
+one of those issues, the step can still look it up.
+
+The pages are read one after the other while the repository is in use. A pull request that
+changes place in the list between two reads can be missing from the result.
+
+Output: `prs`, `pullRequests` (the same list), `issues`.
+
 ## `create-release`
 
 Creates a GitHub Release, then comments on and labels related PRs/issues.

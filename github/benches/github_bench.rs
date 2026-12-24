@@ -70,12 +70,17 @@ fn write_variables(c: &mut Criterion) {
 const PAGES: usize = 3;
 const PULLS_PER_PAGE: usize = 100;
 
+/// When the pull request of this age (0 is the newest) was last updated, one an hour.
+fn updated_at(age: usize) -> String {
+    format!("2026-01-{:02}T{:02}:00:00Z", 28 - age / 24, 23 - age % 24)
+}
+
 /// Page `page` (from 0) of the pull request listing, newest first, one update an hour.
 fn pull_request_page(page: usize) -> Vec<u8> {
     let pulls: Vec<Value> = (0..PULLS_PER_PAGE)
         .map(|i| {
             let age = page * PULLS_PER_PAGE + i;
-            let updated = format!("2026-01-{:02}T{:02}:00:00Z", 28 - age / 24, 23 - age % 24);
+            let updated = updated_at(age);
             json!({
                 "number": 1000 - age,
                 "title": format!("fix: change {age}"),
@@ -101,7 +106,8 @@ fn related_items_step(config: &str, pages: &[Vec<u8>], issues: usize) -> MockHos
         }],
     );
     for (i, page) in pages.iter().enumerate() {
-        let link = (i + 1 < pages.len()).then(|| {
+        // Page 1 still links to page 2 when the dated lookup needs only the first reply.
+        let link = (i + 1 < PAGES).then(|| {
             let next = format!("<https://api.github.com/next?page={}>; rel=\"next\"", i + 2);
             ("link".to_string(), next)
         });
@@ -138,5 +144,35 @@ fn related_items(c: &mut Criterion) {
     });
 }
 
-criterion_group!(benches, write_variables, related_items);
+/// The 10 newest commits with their dates, on the same listing that spans three pages.
+fn dated_related_items(c: &mut Criterion) {
+    let pages = [pull_request_page(0)];
+    let commits: Vec<Value> = (0..10)
+        .map(|age| json!({ "sha": format!("{age:040x}"), "date": updated_at(age) }))
+        .collect();
+    let config = json!({ "commits": commits }).to_string();
+
+    let sent = related_items_step(&config, &pages, commits.len()).recorded_requests();
+    assert_eq!(sent.len(), 1 + commits.len());
+    for request in &sent {
+        assert_eq!(request.scheme, "https");
+        assert_eq!(request.authority, "api.github.com");
+    }
+    assert_eq!(
+        sent[0].path_with_query,
+        "/repos/o/r/pulls?state=closed&sort=updated&direction=desc&per_page=100"
+    );
+    for (age, request) in sent[1..].iter().enumerate() {
+        assert_eq!(
+            request.path_with_query,
+            format!("/repos/o/r/issues/{}", 5000 + age)
+        );
+    }
+
+    c.bench_function("related_items/dated_commits", |b| {
+        b.iter(|| related_items_step(black_box(&config), black_box(&pages), commits.len()))
+    });
+}
+
+criterion_group!(benches, write_variables, related_items, dated_related_items);
 criterion_main!(benches);
