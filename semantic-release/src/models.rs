@@ -150,7 +150,8 @@ impl ChangelogRule {
 }
 
 /// Plugin-wide shared state — one instance per pipeline run. `analyze` writes the
-/// parsed commits; `calculate-version` / `generate-changelog` read them back.
+/// parsed commits, or none when it fails; `calculate-version` / `generate-changelog`
+/// read them back.
 #[derive(Default)]
 pub struct SrShared {
     pub commits: Shared<Vec<ConventionalCommit>>,

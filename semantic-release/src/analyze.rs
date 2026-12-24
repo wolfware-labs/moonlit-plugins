@@ -48,6 +48,10 @@ impl Middleware for Analyze {
     type Output = AnalyzeOutput;
 
     fn execute(&self, ctx: &Context, cfg: Self::Input) -> MiddlewareResult<Self::Output> {
+        // Cleared first, so that a failure leaves no earlier step's commits behind.
+        let shared = &ctx.state::<SrShared>().commits;
+        shared.set(Vec::new());
+
         let filtered: Vec<ConventionalCommit> = convert_all(&cfg.commits)
             .into_iter()
             .filter(|c| keep(c, &cfg))
@@ -55,7 +59,7 @@ impl Middleware for Analyze {
         if let Err(e) = check_shas(&filtered) {
             return MiddlewareResult::failure(e);
         }
-        ctx.state::<SrShared>().commits.set(filtered.clone());
+        shared.set(filtered.clone());
         let count = filtered.len() as i64;
         MiddlewareResult::ok(AnalyzeOutput {
             commits: filtered,
@@ -178,6 +182,7 @@ mod tests {
             ("abc\n123", "abc\\n123"),
         ] {
             let shared = SrShared::default();
+            shared.commits.set(vec![ConventionalCommit::default()]);
             let host = MockHost::new();
             let ctx = Context::new(&host, "/w".into(), "s".into()).with_state(&shared);
             let c = cfg(serde_json::json!({

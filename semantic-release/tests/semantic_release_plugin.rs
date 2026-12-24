@@ -172,3 +172,52 @@ async fn an_invalid_prerelease_label_fails_the_step_and_not_the_plugin() {
         good.output.into_iter().collect();
     assert_eq!(out["nextVersion"], "1.3.0-beta.1");
 }
+
+#[tokio::test]
+async fn a_failed_analyze_leaves_no_commits_for_the_later_steps() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = instance(dir.path()).await;
+    let input = |sha: &str| {
+        serde_json::json!({
+            "commits": [
+                { "sha": sha, "date": "2026-01-01T00:00:00Z", "message": "feat: add thing" }
+            ]
+        })
+    };
+
+    let first = p
+        .execute("analyze", ctx(dir.path(), "first"), &input("abc1234def"))
+        .await
+        .unwrap();
+    assert!(first.successful, "failed: {:?}", first.error_message);
+    let second = p
+        .execute("analyze", ctx(dir.path(), "second"), &input("not-a-sha"))
+        .await
+        .unwrap();
+    assert!(!second.successful);
+
+    let version = p
+        .execute(
+            "calculate-version",
+            ctx(dir.path(), "version"),
+            &serde_json::json!({ "baseVersion": "1.2.3" }),
+        )
+        .await
+        .unwrap();
+    assert!(!version.successful, "it used the first step's commits");
+    assert_eq!(
+        version.error_message.as_deref(),
+        Some("No commits provided for version calculation.")
+    );
+
+    let changelog = p
+        .execute(
+            "generate-changelog",
+            ctx(dir.path(), "changelog"),
+            &serde_json::json!({}),
+        )
+        .await
+        .unwrap();
+    assert!(changelog.successful);
+    assert!(changelog.output.is_empty());
+}
