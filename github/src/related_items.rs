@@ -292,11 +292,13 @@ impl Middleware for RelatedItems {
             prs = raw
                 .iter()
                 .map(map_pr)
+                // `merge_commit_sha` alone proves no merge: before one, it holds the SHA of
+                // a test merge.
                 .filter(|p| {
-                    p.merge_commit_sha
-                        .as_deref()
-                        .map(|s| shas.contains(s))
-                        .unwrap_or(false)
+                    p.merged_at.is_some()
+                        && p.merge_commit_sha
+                            .as_deref()
+                            .is_some_and(|s| shas.contains(s))
                 })
                 .filter(|p| seen_prs.insert(p.number))
                 .collect();
@@ -557,6 +559,15 @@ mod tests {
         let page = || vec![pull(1, "aaa", "2026-02-01T00:00:00Z")];
         let (numbers, _) = listed(&[("aaa", None)], &[page(), page()]);
         assert_eq!(numbers, [1]);
+    }
+
+    #[test]
+    fn a_pull_request_closed_without_a_merge_is_left_out() {
+        let mut unmerged = pull(1, "aaa", "2026-02-01T00:00:00Z");
+        unmerged["merged_at"] = Value::Null;
+        let merged = pull(2, "aaa", "2026-02-01T00:00:00Z");
+        let (numbers, _) = listed(&[("aaa", None)], &[vec![unmerged, merged]]);
+        assert_eq!(numbers, [2]);
     }
 
     struct Linked {
