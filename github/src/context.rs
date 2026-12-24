@@ -43,8 +43,8 @@ pub fn resolve_context<T>(ctx: &Context) -> Result<GithubContext, MiddlewareResu
     // where git reads the host. Anything else is refused.
     let re = Regex::new(
         r"(?x)^(?:
-            https?://(?:[A-Za-z0-9._~%!$&'()*+,;=:-]*@)?github\.com/
-          | ssh://(?:[A-Za-z0-9._~%!$&'()*+,;=:-]*@)?(?:ssh\.)?github\.com(?::[0-9]+)?/
+            https?://(?:(?:[A-Za-z0-9._~!$&'()*+,;=:-]|%[0-9A-Fa-f]{2})*@)?github\.com/
+          | ssh://(?:(?:[A-Za-z0-9._~!$&'()*+,;=:-]|%[0-9A-Fa-f]{2})*@)?(?:ssh\.)?github\.com(?::[0-9]+)?/
           | (?:[A-Za-z0-9._-]+@)?github\.com:
         )
         (?P<owner>[A-Za-z0-9_-]+)/(?P<repo>[A-Za-z0-9._-]+?)(?:\.git)?/?$",
@@ -227,9 +227,13 @@ mod tests {
             "http://github.com/o/r.git",
             "https://@github.com/o/r",
             "https://user@github.com/o/r.git",
+            "https://user:@github.com/o/r.git",
             "https://user:p%40ss@github.com/o/r.git",
+            "http://%aF@github.com/o/r.git",
             "ssh://github.com/o/r.git",
             "ssh://@github.com/o/r.git",
+            "ssh://git:@github.com/o/r.git",
+            "ssh://git%4A%2f@github.com/o/r.git",
             "ssh://git@github.com/o/r.git",
             "ssh://git@github.com:22/o/r.git",
             "ssh://git@ssh.github.com:443/o/r.git",
@@ -303,6 +307,14 @@ mod tests {
             "ssh://git@github.com:x/o/r.git",
             "https://me@example.com@github.com/o/r.git",
             "https://user:p^ss@github.com/o/r.git",
+            "https://user:%ZZ@github.com/o/r.git",
+            "https://user:%@github.com/o/r.git",
+            "https://user:%4@github.com/o/r.git",
+            "https://user:%4G@github.com/o/r.git",
+            "ssh://git%G4@github.com/o/r.git",
+            "ssh://git%@github.com/o/r.git",
+            "ssh://git%4@github.com/o/r.git",
+            "ssh://git%4G@github.com/o/r.git",
         ]);
         assert!(read.is_empty(), "{read:?}");
     }
