@@ -12,9 +12,13 @@ pub struct PushInput {
     pub package: String,
     /// NuGet source to push to. Defaults to nuget.org.
     pub source: Option<String>,
-    /// API key for the NuGet source. Omit for sources that need no key.
+    /// API key for the NuGet source. Defaults to the key in the plugin config.
     pub api_key: Option<String>,
 }
+
+/// NuGet reads the key from this variable when `--api-key` is absent
+/// (NuGet 7.6, .NET SDK 10.0.300).
+const API_KEY_VARIABLE: &str = "NUGET_API_KEY";
 
 fn non_blank(s: &str) -> bool {
     !s.trim().is_empty()
@@ -60,29 +64,39 @@ impl Middleware for Push {
             );
         }
 
-        let args = vec![
-            "nuget".to_string(),
-            "push".to_string(),
-            cfg.package.clone(),
-            "--source".to_string(),
-            source.to_string(),
-            "--api-key".to_string(),
-            api_key.to_string(),
-            "--timeout".to_string(),
-            "30".to_string(),
+        // On the argv any local user could read the key while the push runs.
+        // English output, because the failure arms below match on its text.
+        let args = [
+            "nuget",
+            "push",
+            cfg.package.as_str(),
+            "--source",
+            source,
+            "--timeout",
+            "30",
+            "--force-english-output",
         ];
 
-        match dotnet(ctx).args(args).stream(LineHandler::severity()) {
+        match dotnet(ctx)
+            .args(args)
+            .env(API_KEY_VARIABLE, api_key)
+            .stream(LineHandler::severity())
+        {
             Ok(o) if o.success() => MiddlewareResult::ok(NoOutput {}),
             Ok(o) => {
                 let combined = format!("{}\n{}", o.stdout(), o.stderr()).to_ascii_lowercase();
-                // Anchor on the `NNN (` status form (`401 (Unauthorized)`) or the words
-                // themselves, so a bare `401` in a filename/hash can't trip the auth arm.
-                if combined.contains("401 (")
+                // An older SDK ignores the variable, warns, and pushes without a key.
+                if combined.contains("no api key was provided") {
+                    MiddlewareResult::failure(
+                        "Failed to push package: dotnet did not read the API key. Pushing needs .NET SDK 10.0.300 or later.",
+                    )
+                } else if combined.contains("401 (")
                     || combined.contains("403 (")
                     || combined.contains("unauthorized")
                     || combined.contains("forbidden")
                 {
+                    // Anchor on the `NNN (` status form (`401 (Unauthorized)`) or the words
+                    // themselves, so a bare `401` in a filename/hash can't trip the auth arm.
                     MiddlewareResult::failure(
                         "Failed to push package: Authentication error. Please check your API key and permissions.",
                     )
@@ -124,7 +138,7 @@ mod tests {
     }
 
     #[test]
-    fn pushes_with_source_and_key_from_config() {
+    fn pushes_with_the_key_in_the_environment_and_off_the_argv() {
         let d = pkg_dir();
         let host = MockHost::new().with_process_result(0, vec![]);
         let plugin = DotnetConfig::default();
@@ -144,11 +158,14 @@ mod tests {
                 "App.1.0.0.nupkg",
                 "--source",
                 "https://feed/v3",
-                "--api-key",
-                "SECRET",
                 "--timeout",
                 "30",
+                "--force-english-output",
             ]
+        );
+        assert_eq!(
+            cmds[0].env,
+            vec![("NUGET_API_KEY".to_string(), "SECRET".to_string())]
         );
     }
 
@@ -170,7 +187,10 @@ mod tests {
         let cmds = host.recorded_commands();
         assert_eq!(cmds[0].args[3], "--source");
         assert_eq!(cmds[0].args[4], "https://plug");
-        assert_eq!(cmds[0].args[6], "PKEY");
+        assert_eq!(
+            cmds[0].env,
+            vec![("NUGET_API_KEY".to_string(), "PKEY".to_string())]
+        );
     }
 
     #[test]
@@ -248,6 +268,30 @@ mod tests {
         assert_eq!(
             w.error_message.as_deref(),
             Some("Failed to push package: Authentication error. Please check your API key and permissions.")
+        );
+    }
+
+    #[test]
+    fn sdk_that_ignores_the_key_variable_is_named() {
+        let d = pkg_dir();
+        let host = MockHost::new().with_process_result(
+            1,
+            vec![
+                err("warn : No API Key was provided and no API Key could be found for 's'."),
+                err("error: Response status code does not indicate success: 401 (Unauthorized)."),
+            ],
+        );
+        let plugin = DotnetConfig::default();
+        let ctx = ctx_with(&host, d.path(), &plugin);
+        let cfg = PushInput {
+            package: "App.1.0.0.nupkg".into(),
+            source: Some("s".into()),
+            api_key: Some("k".into()),
+        };
+        let w = run(&Push, &ctx, cfg).into_wit();
+        assert_eq!(
+            w.error_message.as_deref(),
+            Some("Failed to push package: dotnet did not read the API key. Pushing needs .NET SDK 10.0.300 or later.")
         );
     }
 
