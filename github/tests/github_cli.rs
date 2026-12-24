@@ -1,6 +1,6 @@
 #![cfg(feature = "cli-e2e")]
 
-//! Black-box: run `github write-variables` through `moonlit run` via a file:// ref.
+//! Black-box: run the github plugin through `moonlit run` via a file:// ref.
 
 use std::fs;
 use std::path::Path;

@@ -182,6 +182,14 @@ mod tests {
     }
 
     #[test]
+    fn only_a_literal_git_suffix_is_cut() {
+        assert_eq!(
+            resolved("https://github.com/o/go-git").as_deref(),
+            Some("o/go-git")
+        );
+    }
+
+    #[test]
     fn one_trailing_slash_is_not_part_of_the_name() {
         for url in ["https://github.com/o/r/", "https://github.com/o/r.git/"] {
             assert_eq!(resolved(url).as_deref(), Some("o/r"), "{url}");
