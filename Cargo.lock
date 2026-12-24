@@ -1993,6 +1993,7 @@ name = "moonlit-plugin-gitlab"
 version = "0.1.0"
 dependencies = [
  "assert_cmd",
+ "criterion",
  "moonlit-engine",
  "moonlit-pdk",
  "moonlit-plugin-test-support",

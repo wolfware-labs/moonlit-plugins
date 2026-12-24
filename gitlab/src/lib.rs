@@ -23,3 +23,12 @@ moonlit_plugin! {
     state: GitlabShared,
     middlewares: [RelatedItems, CreateRelease, WriteVariables],
 }
+
+/// What `benches/` calls. The modules stay private; only this feature opens them.
+#[cfg(feature = "bench")]
+pub mod bench {
+    pub use crate::config::GitlabPluginConfig;
+    pub use crate::context::GitlabShared;
+    pub use crate::related_items::RelatedItems;
+    pub use crate::write_variables::WriteVariables;
+}
