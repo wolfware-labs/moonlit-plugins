@@ -9,11 +9,15 @@ use serde_json::Value;
 
 use crate::api;
 use crate::config::GithubPluginConfig;
-use crate::context::resolve_context;
+use crate::context::{resolve_context, GithubContext};
 
 /// Most issues one run looks up, each with its own request. The numbers come from
 /// pull request bodies, which anyone who opens a pull request can write.
 const MAX_ISSUE_LOOKUPS: usize = 500;
+
+/// Most issues taken from one pull request, so that a long list in one body does not
+/// use up the lookups of the others.
+const MAX_ISSUES_PER_PULL_REQUEST: usize = 50;
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -136,6 +140,108 @@ fn oldest_update(commits: &[CommitRef]) -> Option<DateTime<Utc>> {
     dates?.into_iter().min().map(|t| t - TimeDelta::days(1))
 }
 
+/// The issues to look up for one pull request.
+struct LinkedIssues {
+    pull_request: i64,
+    numbers: Vec<i64>,
+    /// How many more it links, over `MAX_ISSUES_PER_PULL_REQUEST`.
+    left_out: usize,
+}
+
+/// The issues each pull request links, without those an earlier one already has.
+fn linked_issues(prs: &[PrOut]) -> Vec<LinkedIssues> {
+    let mut seen: HashSet<i64> = HashSet::new();
+    prs.iter()
+        .map(|pr| {
+            let mut named: HashSet<i64> = HashSet::new();
+            let mut numbers: Vec<i64> = referenced_issues(pr.body.as_deref().unwrap_or_default())
+                .into_iter()
+                .filter(|n| !seen.contains(n) && named.insert(*n))
+                .collect();
+            let left_out = numbers.len().saturating_sub(MAX_ISSUES_PER_PULL_REQUEST);
+            numbers.truncate(MAX_ISSUES_PER_PULL_REQUEST);
+            seen.extend(&numbers);
+            LinkedIssues {
+                pull_request: pr.number,
+                numbers,
+                left_out,
+            }
+        })
+        .collect()
+}
+
+/// The warning for the issues of a pull request that are not in the result, if any.
+fn skipped_warning(pull_request: i64, absent: &[i64], left_out: usize) -> Option<String> {
+    let mut reasons = Vec::new();
+    if !absent.is_empty() {
+        let numbers: Vec<String> = absent.iter().map(|n| format!("#{n}")).collect();
+        reasons.push(format!("GitHub did not return {}", numbers.join(", ")));
+    }
+    if left_out > 0 {
+        reasons.push(format!(
+            "the limit of {MAX_ISSUES_PER_PULL_REQUEST} per pull request left out {left_out}"
+        ));
+    }
+    if reasons.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "Some issues linked by pull request #{pull_request} are not in the result: {}.",
+        reasons.join("; ")
+    ))
+}
+
+/// Looks up the issues that `prs` link. Returns them newest first, with a warning for
+/// each pull request that links an issue left out of the result.
+fn look_up_issues(
+    ctx: &Context,
+    token: &str,
+    context: &GithubContext,
+    prs: &[PrOut],
+) -> Result<(Vec<IssueOut>, Vec<String>), String> {
+    let linked = linked_issues(prs);
+    let total: usize = linked.iter().map(|l| l.numbers.len()).sum();
+    if total > MAX_ISSUE_LOOKUPS {
+        return Err(format!(
+            "The pull requests link {total} issues, and related-items looks up at most {MAX_ISSUE_LOOKUPS}. \
+             Pass fewer commits, or set includeIssues to false."
+        ));
+    }
+
+    let mut issues = Vec::new();
+    let mut warnings = Vec::new();
+    for LinkedIssues {
+        pull_request,
+        numbers,
+        left_out,
+    } in linked
+    {
+        let mut absent = Vec::new();
+        for num in numbers {
+            let path = format!("/repos/{}/{}/issues/{num}", context.owner, context.repo);
+            // A single issue GET returns a JSON *object*, so it uses `get_json`
+            // (not `get_paginated`, which expects an array).
+            let Some(v) = api::get_json(ctx, token, &path)? else {
+                absent.push(num);
+                continue;
+            };
+            issues.push(IssueOut {
+                number: v["number"].as_i64().unwrap_or(num),
+                title: s(&v, "title"),
+                body: opt(&v, "body"),
+                state: s(&v, "state"),
+                created_at: s(&v, "created_at"),
+                updated_at: s(&v, "updated_at"),
+                closed_at: opt(&v, "closed_at"),
+                pull_request_number: pull_request,
+            });
+        }
+        warnings.extend(skipped_warning(pull_request, &absent, left_out));
+    }
+    issues.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    Ok((issues, warnings))
+}
+
 #[derive(Default)]
 pub struct RelatedItems;
 
@@ -195,60 +301,23 @@ impl Middleware for RelatedItems {
             prs.sort_by(|a, b| b.created_at.cmp(&a.created_at));
         }
 
-        let mut issues: Vec<IssueOut> = Vec::new();
-        if cfg.include_issues {
-            let mut seen: HashSet<i64> = HashSet::new();
-            let mut lookups: Vec<(i64, i64)> = Vec::new();
-            for pr in &prs {
-                let refs = pr
-                    .body
-                    .as_deref()
-                    .map(referenced_issues)
-                    .unwrap_or_default();
-                for num in refs {
-                    if seen.insert(num) {
-                        lookups.push((num, pr.number));
-                    }
-                }
+        let (issues, warnings) = if cfg.include_issues {
+            match look_up_issues(ctx, &token, &context, &prs) {
+                Ok(found) => found,
+                Err(e) => return MiddlewareResult::failure(e),
             }
-            if lookups.len() > MAX_ISSUE_LOOKUPS {
-                return MiddlewareResult::failure(format!(
-                    "The pull requests link {} issues, and related-items looks up at most {MAX_ISSUE_LOOKUPS}. \
-                     Pass fewer commits, or set includeIssues to false.",
-                    lookups.len()
-                ));
-            }
+        } else {
+            Default::default()
+        };
 
-            // A single issue GET returns a JSON *object*, so it uses `get_json`
-            // (not `get_paginated`, which expects an array).
-            for (num, pr_number) in lookups {
-                let v = match api::get_json(
-                    ctx,
-                    &token,
-                    &format!("/repos/{}/{}/issues/{num}", context.owner, context.repo),
-                ) {
-                    Ok(v) => v,
-                    Err(e) => return MiddlewareResult::failure(e),
-                };
-                issues.push(IssueOut {
-                    number: v["number"].as_i64().unwrap_or(num),
-                    title: s(&v, "title"),
-                    body: opt(&v, "body"),
-                    state: s(&v, "state"),
-                    created_at: s(&v, "created_at"),
-                    updated_at: s(&v, "updated_at"),
-                    closed_at: opt(&v, "closed_at"),
-                    pull_request_number: pr_number,
-                });
-            }
-            issues.sort_by(|a, b| b.created_at.cmp(&a.created_at));
-        }
-
-        MiddlewareResult::ok(RelatedItemsOutput {
+        let result = MiddlewareResult::ok(RelatedItemsOutput {
             prs: prs.clone(),
             pull_requests: prs,
             issues,
-        })
+        });
+        warnings
+            .into_iter()
+            .fold(result, |result, warning| result.with_warning(warning))
     }
 }
 
@@ -586,5 +655,59 @@ mod tests {
         assert_eq!(found.error, None);
         assert_eq!(found.requests, 1 + 500);
         assert!(found.warnings.is_empty(), "{:?}", found.warnings);
+    }
+
+    #[test]
+    fn an_issue_github_does_not_return_is_skipped_with_a_warning() {
+        for status in [301, 404, 410] {
+            let found = linked(&[fixes(1..=2)], &[status, 200]);
+            assert_eq!(found.error, None, "{status}");
+            assert_eq!(found.issues, [(2, 1)], "{status}");
+            assert_eq!(
+                found.warnings,
+                ["Some issues linked by pull request #1 are not in the result: GitHub did not return #1."],
+                "{status}"
+            );
+        }
+    }
+
+    #[test]
+    fn any_other_failed_issue_lookup_fails_the_step() {
+        for status in [401, 403, 429, 500] {
+            let found = linked(&[fixes(1..=2)], &[status, 200]);
+            assert!(found.error.is_some(), "{status}");
+            assert_eq!(found.requests, 2, "{status}");
+        }
+    }
+
+    #[test]
+    fn an_issue_over_the_limit_of_one_pull_request_is_left_for_another() {
+        // The second pull request comes first in the output.
+        let bodies = [
+            "Fixes #51".to_string(),
+            format!("{}Fixes #51\n", fixes(1..=51)),
+        ];
+        let found = linked(&bodies, &[200; 51]);
+        assert_eq!(found.error, None);
+        assert_eq!(found.issues.last(), Some(&(51, 1)));
+        assert_eq!(found.requests, 1 + 51);
+        assert_eq!(
+            found.warnings,
+            ["Some issues linked by pull request #2 are not in the result: the limit of 50 per pull request left out 1."]
+        );
+    }
+
+    #[test]
+    fn one_warning_covers_every_skipped_issue_of_a_pull_request() {
+        let mut statuses = [200; 50];
+        statuses[0] = 404;
+        let found = linked(&[fixes(1..=501)], &statuses);
+        assert_eq!(found.error, None);
+        assert_eq!(found.issues.len(), 49);
+        assert_eq!(found.requests, 1 + 50);
+        assert_eq!(
+            found.warnings,
+            ["Some issues linked by pull request #1 are not in the result: GitHub did not return #1; the limit of 50 per pull request left out 451."]
+        );
     }
 }

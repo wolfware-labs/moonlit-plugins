@@ -106,11 +106,15 @@ pub fn post_json(ctx: &Context, token: &str, path: &str, body: &Value) -> Result
     Ok(resp)
 }
 
-/// GET a single JSON object (not paginated).
-pub fn get_json(ctx: &Context, token: &str, path: &str) -> Result<Value, String> {
+/// GET a single JSON object (not paginated). `None` when GitHub has nothing to return
+/// at `path`: not found (404), deleted (410) or moved elsewhere (301).
+pub fn get_json(ctx: &Context, token: &str, path: &str) -> Result<Option<Value>, String> {
     let resp = auth(ctx.http().get(format!("{BASE}{path}")), token).send()?;
+    if matches!(resp.status(), 301 | 404 | 410) {
+        return Ok(None);
+    }
     check_status(&resp)?;
-    resp.json::<Value>()
+    resp.json::<Value>().map(Some)
 }
 
 #[cfg(test)]

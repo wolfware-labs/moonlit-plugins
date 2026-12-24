@@ -45,9 +45,17 @@ When every commit has a valid RFC 3339 date, the lookup stops after the first pa
 last pull request was updated more than a day before the oldest commit.
 
 The step fails when the listing needs more than 50 pages of 100 pull requests, or
-when the pull requests link more than 500 issues. If that happens, pass fewer commits, each
-with its `date`, or turn a lookup off: `includeIssues: false` for the issues,
-`includePullRequests: false` for both.
+when the pull requests link more than 500 issues, counting at most 50 for each one. If
+that happens, pass fewer commits, each with its `date`, or turn a lookup off:
+`includeIssues: false` for the issues, `includePullRequests: false` for both.
+
+Only three HTTP responses make the step skip an issue with a warning. They are
+301 (moved), 404 (not found or inaccessible with the token) and 410 (deleted).
+Any other lookup error, including HTTP 403, fails the step.
+
+For each pull request, the step looks up the first 50 distinct issues that it has
+not already looked up. It warns about the rest. If a later pull request links
+one of those issues, the step can still look it up.
 
 The pages are read one after the other while the repository is in use. A pull request that
 changes place in the list between two reads can be missing from the result.
