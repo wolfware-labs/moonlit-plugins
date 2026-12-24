@@ -6,7 +6,7 @@ This is the maintainer runbook. Contributors never release by hand; see
 ## 1. How releases work
 
 Every plugin is versioned and released independently, from `main`, by
-`.github/workflows/release.yml`. It runs a matrix over the 9 plugins with
+`.github/workflows/release.yml`. It runs a matrix over the plugins with
 `max-parallel: 1` and is gated on the repository variable
 `RELEASE_ENABLED == 'true'`. Each job runs the pipeline in
 `.moonlit/plugin-release.yml` for one plugin `<plugin>`:
@@ -94,9 +94,8 @@ repo root or a core working-directory option).
    moonlit login registry.moonlit.rs
    ```
 
-3. For each plugin `p` (docker, dotnet, git, github, gitlab, moonlit, nodejs,
-   semantic-release, slack), with `<lib>` the library name, which equals `p`
-   except `semantic-release` → `semantic_release`:
+3. For each plugin `p` in step 4's `plugins` list, with `<lib>` the library name,
+   which equals `p` except `semantic-release` → `semantic_release`:
 
    ```sh
    moonlit plugin inspect target/wasm32-wasip2/release/<lib>.wasm   # version must be 0.1.0
@@ -116,7 +115,7 @@ repo root or a core working-directory option).
    done
    ```
 
-   Push only these 9 tag names, never `--tags`, so no stray local tag reaches
+   Push only these tag names, never `--tags`, so no stray local tag reaches
    the repository. Push them before importing `release-tags.json` (step 7);
    once that ruleset is active, only the release App may create or change
    `*-v*` tags, and a maintainer would need a temporary bypass.
@@ -130,7 +129,7 @@ repo root or a core working-directory option).
    install it on this repository. Create the environment `release` (Settings →
    Environments) with deployment branches restricted to `main` only. Do not
    enable required reviewers on it: every matrix job, no-op runs included,
-   would wait for approval (9 approvals per run) while holding the
+   would wait for approval (one approval per plugin) while holding the
    `release-main` concurrency group. In it, add the environment secrets
    `RELEASE_APP_PRIVATE_KEY` and `MOONLIT_TOKEN` (a registry token scoped to
    `wolfware`), and the environment variable `RELEASE_APP_ID`. Keeping them in
