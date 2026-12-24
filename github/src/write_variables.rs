@@ -5,7 +5,6 @@
 use std::collections::BTreeMap;
 
 use moonlit_pdk::prelude::*;
-use regex::Regex;
 
 #[derive(Deserialize, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", default)]
@@ -18,22 +17,45 @@ pub struct WriteVariablesInput {
     environment: BTreeMap<String, String>,
 }
 
-/// The names GitHub accepts for a step output.
-const OUTPUT_KEY: &str = "[A-Za-z_][A-Za-z0-9_-]*";
-/// The names a shell can read as a variable.
-const ENVIRONMENT_KEY: &str = "[A-Za-z_][A-Za-z0-9_]*";
+struct KeyRule {
+    pattern: &'static str,
+    allow_hyphen: bool,
+}
 
-/// Render one map as runner file directives. Every key must match `key_pattern` in
+impl KeyRule {
+    fn accepts(&self, key: &str) -> bool {
+        let mut bytes = key.bytes();
+        let Some(first) = bytes.next() else {
+            return false;
+        };
+        (first.is_ascii_alphabetic() || first == b'_')
+            && bytes
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || (self.allow_hyphen && b == b'-'))
+    }
+}
+
+/// The names GitHub accepts for a step output.
+const OUTPUT_KEY: KeyRule = KeyRule {
+    pattern: "[A-Za-z_][A-Za-z0-9_-]*",
+    allow_hyphen: true,
+};
+/// The names a shell can read as a variable.
+const ENVIRONMENT_KEY: KeyRule = KeyRule {
+    pattern: "[A-Za-z_][A-Za-z0-9_]*",
+    allow_hyphen: false,
+};
+
+/// Render one map as runner file directives. Every key must match its rule in
 /// full: a line break, `=` or `<<` in a key would add directives of its own.
-fn render_lines(map: &BTreeMap<String, String>, key_pattern: &str) -> Result<String, String> {
-    let key_re = Regex::new(&format!("^{key_pattern}$")).unwrap();
+fn render_lines(map: &BTreeMap<String, String>, rule: &KeyRule) -> Result<String, String> {
     let mut s = String::new();
     for (k, v) in map {
-        if !key_re.is_match(k) {
+        if !rule.accepts(k) {
             // Escaped, so a line break in the key cannot start a new log line.
             return Err(format!(
-                "Invalid variable name '{}' (must match {key_pattern}).",
-                k.escape_debug()
+                "Invalid variable name '{}' (must match {}).",
+                k.escape_debug(),
+                rule.pattern
             ));
         }
         if v.contains('\n') {
@@ -46,13 +68,19 @@ fn render_lines(map: &BTreeMap<String, String>, key_pattern: &str) -> Result<Str
                     "Refusing to write '{k}': value contains a line equal to the heredoc delimiter 'EOF'."
                 ));
             }
-            s.push_str(&format!("{k}<<EOF\n{v}\nEOF\n"));
+            s.push_str(k);
+            s.push_str("<<EOF\n");
+            s.push_str(v);
+            s.push_str("\nEOF\n");
         } else if v.contains('\r') {
             return Err(format!(
                 "Refusing to write '{k}': single-line value contains a carriage return."
             ));
         } else {
-            s.push_str(&format!("{k}={v}\n"));
+            s.push_str(k);
+            s.push('=');
+            s.push_str(v);
+            s.push('\n');
         }
     }
     Ok(s)
@@ -62,8 +90,8 @@ fn render_lines(map: &BTreeMap<String, String>, key_pattern: &str) -> Result<Str
 /// before it writes to a file.
 fn render(cfg: &WriteVariablesInput) -> Result<(String, String), String> {
     Ok((
-        render_lines(&cfg.output, OUTPUT_KEY)?,
-        render_lines(&cfg.environment, ENVIRONMENT_KEY)?,
+        render_lines(&cfg.output, &OUTPUT_KEY)?,
+        render_lines(&cfg.environment, &ENVIRONMENT_KEY)?,
     ))
 }
 
@@ -249,6 +277,9 @@ mod tests {
             ("1a", "1a"),
             ("-a", "-a"),
             ("é", "é"),
+            ("aé", "aé"),
+            ("٢", "٢"),
+            ("a٢", "a٢"),
         ] {
             assert_eq!(
                 refusal(cfg_out(&[(key, "v")])),
@@ -259,6 +290,15 @@ mod tests {
                 format!("Invalid variable name '{shown}' (must match [A-Za-z_][A-Za-z0-9_]*).")
             );
         }
+    }
+
+    #[test]
+    fn a_single_underscore_is_valid_in_both_maps() {
+        let cfg = WriteVariablesInput {
+            environment: cfg_env(&[("_", "env")]).environment,
+            ..cfg_out(&[("_", "out")])
+        };
+        assert_eq!(render(&cfg).unwrap(), ("_=out\n".into(), "_=env\n".into()));
     }
 
     #[test]
