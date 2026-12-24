@@ -7,9 +7,9 @@ use regex::RegexBuilder;
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LatestTagInput {
-    /// Text stripped from the front of a matched tag before the version (e.g. "v").
+    /// Plain text a tag must start with, in any case, stripped from `name` (e.g. "v").
     prefix: String,
-    /// Text stripped from the end of a matched tag after the version.
+    /// Plain text a tag must end with, in any case, stripped from `name`.
     suffix: String,
     /// Regex the tag core (between prefix and suffix) must match. Defaults to a semver "X.Y.Z" pattern.
     pattern: String,
@@ -52,10 +52,16 @@ impl Middleware for LatestTag {
         if let Err(f) = ensure_repo(ctx) {
             return f;
         }
-        let re = match RegexBuilder::new(&format!("^{}{}{}$", cfg.prefix, cfg.pattern, cfg.suffix))
-            .case_insensitive(true)
-            .build()
-        {
+        // Group 1 is the tag core: it opens before any group of the pattern's own.
+        let tag_pattern = format!(
+            "^{}({}){}$",
+            regex::escape(&cfg.prefix),
+            cfg.pattern,
+            regex::escape(&cfg.suffix)
+        );
+        let compile = |regex: &str| RegexBuilder::new(regex).case_insensitive(true).build();
+        // The pattern must be a whole regex by itself: the group can hide its errors.
+        let re = match compile(&cfg.pattern).and_then(|_| compile(&tag_pattern)) {
             Ok(re) => re,
             Err(_) => {
                 return MiddlewareResult::failure(format!("Invalid tag pattern: {}", cfg.pattern))
@@ -87,15 +93,11 @@ impl Middleware for LatestTag {
             let refname = parts.next().unwrap_or("");
             let objectname = parts.next().unwrap_or("");
             let star = parts.next().unwrap_or("");
-            if !re.is_match(refname) {
+            let Some(core) = re.captures(refname).and_then(|c| c.get(1)) else {
                 continue;
-            }
+            };
             let commit_sha = if star.is_empty() { objectname } else { star }.to_string();
-            let stripped = refname.strip_prefix(&cfg.prefix).unwrap_or(refname);
-            let name = stripped
-                .strip_suffix(&cfg.suffix)
-                .unwrap_or(stripped)
-                .to_string();
+            let name = core.as_str().to_string();
             let full_name = refname.to_string();
 
             ctx.state::<GitShared>()
@@ -195,19 +197,102 @@ mod tests {
 
     #[test]
     fn bad_pattern_fails() {
-        let host = MockHost::new().with_process_result(0, vec![out(".git")]);
+        // All but the first compile once they are pasted between a prefix and a
+        // suffix, or into a group.
+        for pattern in ["[", "a)(b", "?:[0-9]+", "(?x)[0-9]+ # major"] {
+            let host = MockHost::new().with_process_result(0, vec![out(".git")]);
+            let shared = GitShared::default();
+            let ctx = Context::new(&host, "/repo".into(), "s".into()).with_state(&shared);
+            let cfg = LatestTagInput {
+                pattern: pattern.to_string(),
+                ..affixes("v", "")
+            };
+            let w = run(&LatestTag, &ctx, cfg).into_wit();
+            assert!(!w.successful, "{pattern} was accepted");
+            assert_eq!(
+                w.error_message,
+                Some(format!("Invalid tag pattern: {pattern}"))
+            );
+        }
+    }
+
+    /// Runs `latest-tag` over tags given newest first and returns the matched
+    /// `name` and `fullName`, or `None` when no tag matched.
+    fn latest(tags: &[&str], cfg: LatestTagInput) -> Option<(String, String)> {
+        let listing: String = tags.iter().map(|tag| format!("{tag} aaaa \n")).collect();
+        let host = MockHost::new()
+            .with_process_result(0, vec![out(".git")]) // ensure_repo
+            .with_process_result(0, vec![out(&listing)]); // for-each-ref
         let shared = GitShared::default();
         let ctx = Context::new(&host, "/repo".into(), "s".into()).with_state(&shared);
-        let cfg = LatestTagInput {
-            pattern: "[".to_string(),
-            ..Default::default()
-        };
         let w = run(&LatestTag, &ctx, cfg).into_wit();
-        assert!(!w.successful);
-        assert!(w
-            .error_message
-            .as_deref()
-            .unwrap()
-            .starts_with("Invalid tag pattern:"));
+        assert!(w.successful, "{:?}", w.error_message);
+        let map: std::collections::HashMap<_, _> = w.output.into_iter().collect();
+        let text = |key: &str| {
+            map.get(key)
+                .map(|v| serde_json::from_str::<String>(v).unwrap())
+        };
+        text("name").zip(text("fullName"))
+    }
+
+    fn affixes(prefix: &str, suffix: &str) -> LatestTagInput {
+        LatestTagInput {
+            prefix: prefix.to_string(),
+            suffix: suffix.to_string(),
+            ..Default::default()
+        }
+    }
+
+    fn found(name: &str, full_name: &str) -> Option<(String, String)> {
+        Some((name.to_string(), full_name.to_string()))
+    }
+
+    #[test]
+    fn prefix_and_suffix_match_as_plain_text() {
+        assert_eq!(
+            latest(
+                &["releaseXv9.9.9", "release.v1.2.3"],
+                affixes("release.v", "")
+            ),
+            found("1.2.3", "release.v1.2.3")
+        );
+        assert_eq!(
+            latest(&["9.9.9-lts", "1.2.3.lts"], affixes("", ".lts")),
+            found("1.2.3", "1.2.3.lts")
+        );
+        for prefix in ["pkg(", "c++-", "a|b", "v$"] {
+            let tag = format!("{prefix}1.2.3");
+            assert_eq!(latest(&[&tag], affixes(prefix, "")), found("1.2.3", &tag));
+        }
+    }
+
+    #[test]
+    fn prefix_and_suffix_are_stripped_in_any_case() {
+        assert_eq!(
+            latest(&["V1.2.3-LTS"], affixes("v", "-lts")),
+            found("1.2.3", "V1.2.3-LTS")
+        );
+    }
+
+    #[test]
+    fn a_pattern_with_alternatives_stays_between_prefix_and_suffix() {
+        let cfg = || LatestTagInput {
+            pattern: "[0-9]+|nightly".to_string(),
+            ..affixes("v", "-x")
+        };
+        assert_eq!(latest(&["v7", "nightly-x"], cfg()), None);
+        assert_eq!(
+            latest(&["v7", "vnightly-x"], cfg()),
+            found("nightly", "vnightly-x")
+        );
+    }
+
+    #[test]
+    fn a_group_in_the_pattern_does_not_change_the_name() {
+        let cfg = LatestTagInput {
+            pattern: "(?P<major>[0-9]+)[.]([0-9]+)".to_string(),
+            ..affixes("v", "")
+        };
+        assert_eq!(latest(&["v1.2"], cfg), found("1.2", "v1.2"));
     }
 }
