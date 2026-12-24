@@ -1,0 +1,2 @@
+# Match the Codecov exclusion for the test helper crate.
+exclude_globs = ["test-support/**"]
