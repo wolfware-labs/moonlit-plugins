@@ -249,7 +249,7 @@ impl Middleware for RelatedItems {
 
         let (issues, warnings) = if cfg.include_issues {
             match look_up_issues(ctx, &token, &context, &mrs) {
-                Ok(issues) => issues,
+                Ok(found) => found,
                 Err(e) => return MiddlewareResult::failure(e),
             }
         } else {
