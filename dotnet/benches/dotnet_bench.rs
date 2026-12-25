@@ -6,8 +6,9 @@ use std::path::Path;
 
 use criterion::{criterion_group, criterion_main, Criterion};
 use dotnet::bench::{DotnetConfig, Push};
+use moonlit_pdk::bindings::MiddlewareResult as WitResult;
 use moonlit_pdk::prelude::*;
-use moonlit_pdk::process::{OutputChunk, StdioStream};
+use moonlit_pdk::process::{OutputChunk, ProcessCommand, StdioStream};
 use moonlit_pdk::testing::{run, MockHost};
 use serde_json::json;
 
@@ -15,7 +16,9 @@ const PACKAGE: &str = "App.1.0.0.nupkg";
 
 /// One scripted run of `dotnet nuget push` and what the step must make of it.
 struct Case {
+    /// The benchmark's id, `operation/case`.
     name: &'static str,
+    /// The exit code the scripted `dotnet` returns.
     exit_code: i32,
     /// What `dotnet` prints, on stdout as the real one does, and the level each line is logged at.
     lines: &'static [(LogLevel, &'static str)],
@@ -23,7 +26,8 @@ struct Case {
     error: Option<&'static str>,
 }
 
-/// Runs `push` once in `dir`. Returns the result and the host, which holds what the step ran and logged.
+/// Runs `push` once in `dir`. Returns the result and the host, which holds what the step ran and
+/// logged.
 fn push_step(
     dir: &Path,
     config: &str,
@@ -49,22 +53,38 @@ fn push_step(
     (result, host)
 }
 
-/// Runs `case` once, untimed, and compares everything the step produced.
+/// Runs `case` once, untimed, and compares every field of the result and of the one command, and
+/// the log entries.
 fn check(dir: &Path, config: &str, case: &Case) {
     let name = case.name;
     let (result, host) = push_step(dir, config, case.exit_code, case.lines);
 
-    let result = result.into_wit();
-    assert_eq!(result.successful, case.error.is_none(), "{name}");
-    assert_eq!(result.error_message.as_deref(), case.error, "{name}");
+    // No `..` below: a field added to either type does not compile until it is checked here.
+    let WitResult {
+        successful,
+        error_message,
+        warnings,
+        output,
+    } = result.into_wit();
+    assert_eq!(successful, case.error.is_none(), "{name}");
+    assert_eq!(error_message.as_deref(), case.error, "{name}");
+    assert!(warnings.is_empty(), "{name}: {warnings:?}");
+    assert!(output.is_empty(), "{name}: {output:?}");
 
     let commands = host.recorded_commands();
     let [command] = &commands[..] else {
         panic!("{name}: {} commands ran", commands.len());
     };
-    assert_eq!(command.program, "dotnet", "{name}");
+    let ProcessCommand {
+        program,
+        args,
+        cwd,
+        env,
+        stdin,
+    } = command;
+    assert_eq!(program, "dotnet", "{name}");
     assert_eq!(
-        command.args,
+        *args,
         [
             "nuget",
             "push",
@@ -78,7 +98,9 @@ fn check(dir: &Path, config: &str, case: &Case) {
         ],
         "{name}"
     );
-    assert!(command.env.is_empty(), "{name}: {:?}", command.env);
+    assert_eq!(cwd.as_deref(), dir.to_str(), "{name}");
+    assert!(env.is_empty(), "{name}: {env:?}");
+    assert_eq!(*stdin, None, "{name}");
 
     let logged: Vec<(LogLevel, String)> = case
         .lines
