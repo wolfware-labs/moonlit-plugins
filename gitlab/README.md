@@ -55,9 +55,9 @@ lookup fails the step.
 The pages are read one after the other while the project is in use. If a merge request is
 deleted between two reads, another one can be missing from the result.
 
-When listing merge requests, the step follows a next page link only when it starts
-with the exact API address built from `baseUrl` followed by a `/`. The step fails
-on any other next page link. On a self-hosted GitLab, set
-`baseUrl` in the plugin's `config` to the external URL that GitLab is configured with.
+When listing merge requests, the step follows a next page link only when it is another
+page of the same listing, at the address built from `baseUrl`. The step fails on any
+other next page link. On a self-hosted GitLab, set `baseUrl` in the plugin's `config` to
+the external URL that GitLab is configured with.
 
 The step publishes `mrs`, `prs` (the same list), and `issues`.

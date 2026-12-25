@@ -540,7 +540,7 @@ mod tests {
         for (i, page) in pages.iter().enumerate() {
             let headers = if i + 1 < pages.len() {
                 let next = format!(
-                    "<https://gitlab.com/api/v4/next?page={}>; rel=\"next\"",
+                    "<https://gitlab.com/api/v4/projects/o%2Fr/merge_requests?page={}>; rel=\"next\"",
                     i + 2
                 );
                 vec![("link".to_string(), next)]
@@ -621,7 +621,7 @@ mod tests {
             (
                 200,
                 vec![("link".to_string(), outside.to_string())],
-                "GitLab API returned a next page link that is not under https://gitlab.com/api/v4: ",
+                "GitLab API returned a next page link that is not a page of https://gitlab.com/api/v4/projects/o%2Fr/merge_requests: ",
             ),
             (500, Vec::new(), "GitLab API request failed (HTTP 500): "),
         ] {

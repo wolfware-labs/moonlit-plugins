@@ -77,7 +77,7 @@ fn related_items_step(config: &str, pages: &[Vec<u8>], lookups: usize) -> MockHo
     for (i, page) in pages.iter().enumerate() {
         let link = (i + 1 < pages.len()).then(|| {
             let next = format!(
-                "<https://gitlab.com/api/v4/next?page={}>; rel=\"next\"",
+                "<https://gitlab.com/api/v4/projects/o%2Fr/merge_requests?page={}>; rel=\"next\"",
                 i + 2
             );
             ("link".to_string(), next)

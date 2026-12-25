@@ -37,10 +37,11 @@ fn next_entry(resp: &Response) -> Option<&str> {
         .find(|entry| entry.contains("rel=\"next\""))
 }
 
-/// The `rel="next"` URL from a `Link` header, if present. The server chooses it
-/// and the next request carries the token, so a URL that is not under `api_base`,
-/// or an entry that cannot be read, is an error and never the end of the listing.
-fn next_link(resp: &Response, api_base: &str) -> Result<Option<String>, String> {
+/// The `rel="next"` URL from a `Link` header, if present. The server chooses it and the
+/// next request carries the token, so only another page of `listing` is accepted: that
+/// same URL, which has no query, followed by one. Any other URL, or an entry that cannot
+/// be read, is an error and never the end of the listing.
+fn next_link(resp: &Response, listing: &str) -> Result<Option<String>, String> {
     let Some(entry) = next_entry(resp) else {
         return Ok(None);
     };
@@ -51,13 +52,13 @@ fn next_link(resp: &Response, api_base: &str) -> Result<Option<String>, String> 
     match url {
         Some(url)
             if url
-                .strip_prefix(api_base)
-                .is_some_and(|path| path.starts_with('/')) =>
+                .strip_prefix(listing)
+                .is_some_and(|query| query.starts_with('?')) =>
         {
             Ok(Some(url.to_string()))
         }
         _ => Err(format!(
-            "GitLab API returned a next page link that is not under {api_base}: '{}'",
+            "GitLab API returned a next page link that is not a page of {listing}: '{}'",
             entry.escape_debug()
         )),
     }
@@ -74,13 +75,15 @@ pub fn get_paginated(
 ) -> Result<Vec<Value>, String> {
     let sep = if path.contains('?') { '&' } else { '?' };
     let mut url = format!("{api_base}{path}{sep}per_page=100");
+    let address = path.split_once('?').map_or(path, |(address, _)| address);
+    let listing = format!("{api_base}{address}");
     let mut out = Vec::new();
     for _ in 0..MAX_PAGES {
         let resp = auth(ctx.http().get(url.as_str()), token).send()?;
         check_status(&resp)?;
         let page: Vec<Value> = resp.json()?;
         out.extend(page);
-        match next_link(&resp, api_base)? {
+        match next_link(&resp, &listing)? {
             Some(next) => url = next,
             None => return Ok(out),
         }
@@ -294,24 +297,40 @@ mod tests {
     }
 
     #[test]
-    fn next_link_outside_the_api_base_is_refused_before_a_request() {
+    fn next_link_to_another_address_is_refused_before_a_request() {
         for url in [
-            "https://other.example/api/v4/x",
-            "http://gitlab.com/api/v4/x",
-            "https://gitlab.com.other.example/api/v4/x",
-            "https://gitlab.com@other.example/api/v4/x",
-            "https://gitlab.com:8443/api/v4/x",
-            "https://GitLab.com/api/v4/x",
-            "https://other.example/https://gitlab.com/api/v4/x",
-            "https://gitlab.com/api/v4",
-            "https://gitlab.com/api/v4x/y",
-            "https://gitlab.com/x",
-            "/api/v4/x",
+            // Another server, or the same one written differently.
+            "https://other.example/api/v4/x?page=2",
+            "http://gitlab.com/api/v4/x?page=2",
+            "https://gitlab.com.other.example/api/v4/x?page=2",
+            "https://gitlab.com@other.example/api/v4/x?page=2",
+            "https://gitlab.com:8443/api/v4/x?page=2",
+            "https://GitLab.com/api/v4/x?page=2",
+            "https://other.example/https://gitlab.com/api/v4/x?page=2",
+            "/api/v4/x?page=2",
+            // Another address on the same server.
+            "https://gitlab.com/x?page=2",
+            "https://gitlab.com/api/v4?page=2",
+            "https://gitlab.com/api/v4x/x?page=2",
+            "https://gitlab.com/api/v4/y?page=2",
+            "https://gitlab.com/api/v4/X?page=2",
+            "https://gitlab.com/api/v4/xy?page=2",
+            "https://gitlab.com/api/v4/x/y?page=2",
+            "https://gitlab.com/api/v4/x/?page=2",
+            "https://gitlab.com/api/v4//x?page=2",
+            "https://gitlab.com/api/v4/../admin?page=2",
+            "https://gitlab.com/api/v4/%2e%2e/admin?page=2",
+            "https://gitlab.com/api/v4/x/../../admin?page=2",
+            "https://gitlab.com/api/v4/x/%2E%2E/y?page=2",
+            "https://gitlab.com/api/v4/./x?page=2",
+            // The listing's address with no query names no page.
+            "https://gitlab.com/api/v4/x",
+            "https://gitlab.com/api/v4/x#?page=2",
             "",
         ] {
             let (e, requests) = refused(&format!("<{url}>; rel=\"next\""));
             assert!(
-                e.starts_with("GitLab API returned a next page link that is not under https://gitlab.com/api/v4: '"),
+                e.starts_with("GitLab API returned a next page link that is not a page of https://gitlab.com/api/v4/x: '"),
                 "{url}: {e}"
             );
             assert_eq!(requests, 1, "{url}");
@@ -321,14 +340,14 @@ mod tests {
     #[test]
     fn unreadable_next_link_is_refused_and_quoted_escaped() {
         for link in [
-            "https://gitlab.com/api/v4/x>; rel=\"next\"",
-            "> <https://gitlab.com/api/v4/x; rel=\"next\"",
+            "https://gitlab.com/api/v4/x?page=2>; rel=\"next\"",
+            "> <https://gitlab.com/api/v4/x?page=2; rel=\"next\"",
             "<https://gitlab.com/api/v4/x?a=1,2>; rel=\"next\"",
             "rel=\"next\"",
         ] {
             let (e, requests) = refused(link);
             assert!(
-                e.contains("next page link that is not under"),
+                e.contains("next page link that is not a page of"),
                 "{link}: {e}"
             );
             assert_eq!(requests, 1, "{link}");
@@ -336,7 +355,7 @@ mod tests {
         let (e, _) = refused("<\u{1b}[2J>; rel=\"next\"");
         assert_eq!(
             e,
-            r#"GitLab API returned a next page link that is not under https://gitlab.com/api/v4: '<\u{1b}[2J>; rel=\"next\"'"#
+            r#"GitLab API returned a next page link that is not a page of https://gitlab.com/api/v4/x: '<\u{1b}[2J>; rel=\"next\"'"#
         );
     }
 
@@ -353,6 +372,26 @@ mod tests {
             host.recorded_requests()[1].path_with_query,
             "/api/v4/x?page=3"
         );
+    }
+
+    #[test]
+    fn next_link_with_an_encoded_project_and_a_rewritten_query_is_followed() {
+        // As gitlab.com answers: the address as requested, the query with more and encoded values.
+        let next = "/api/v4/projects/o%2Fr.js/merge_requests?id=o%2Fr.js&page=2&state=merged&updated_after=2026-01-30T23%3A00%3A00%2B00%3A00";
+        let host = page_with_link(
+            MockHost::new(),
+            &format!("<https://gitlab.com{next}>; rel=\"next\""),
+        )
+        .with_http_response(200, b"[]");
+        let ctx = Context::new(&host, "/w".into(), "s".into());
+        get_paginated(
+            &ctx,
+            BASE,
+            "tok",
+            "/projects/o%2Fr.js/merge_requests?state=merged&updated_after=2026-01-30T23:00:00Z",
+        )
+        .unwrap();
+        assert_eq!(host.recorded_requests()[1].path_with_query, next);
     }
 
     #[test]
