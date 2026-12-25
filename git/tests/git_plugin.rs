@@ -103,6 +103,42 @@ async fn init_and_middlewares() {
 }
 
 #[tokio::test]
+async fn commits_ignores_the_tag_of_an_earlier_latest_tag_step() {
+    let (repo, _bare) = setup_repo();
+    let dir = repo.path();
+    let mut p = instance(dir).await;
+
+    // The second step finds no tag, or fails; `commits` then lists both commits.
+    for (second, passes) in [
+        (serde_json::json!({ "prefix": "other-" }), true),
+        (serde_json::json!({ "pattern": "[" }), false),
+    ] {
+        let r = p
+            .execute(
+                "latest-tag",
+                ctx(dir, "first"),
+                &serde_json::json!({ "prefix": "v" }),
+            )
+            .await
+            .unwrap();
+        assert!(r.successful, "failed: {:?}", r.error_message);
+        let r = p
+            .execute("latest-tag", ctx(dir, "second"), &second)
+            .await
+            .unwrap();
+        assert_eq!(r.successful, passes, "{second}");
+
+        let r = p
+            .execute("commits", ctx(dir, "commits"), &serde_json::json!({}))
+            .await
+            .unwrap();
+        assert!(r.successful, "failed: {:?}", r.error_message);
+        let m: std::collections::HashMap<_, _> = r.output.into_iter().collect();
+        assert_eq!(m["count"], serde_json::json!(2), "{second}");
+    }
+}
+
+#[tokio::test]
 async fn full_release_flow() {
     let (repo, bare) = setup_repo();
     let dir = repo.path();
