@@ -8,7 +8,7 @@ use gitlab::bench::{GitlabPluginConfig, GitlabShared, RelatedItems, WriteVariabl
 use moonlit_pdk::prelude::*;
 use moonlit_pdk::process::{OutputChunk, StdioStream};
 use moonlit_pdk::testing::{run, MockHost};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 /// Runs `write-variables` once on a key it refuses and returns the host, which holds what the
 /// step logged. The step fails before it opens the file, so no disk is timed.
@@ -31,6 +31,45 @@ fn refused_key(c: &mut Criterion) {
 
     c.bench_function("write_variables/refused_key", |b| {
         b.iter(|| refused_key_step(black_box(&config)))
+    });
+}
+
+/// Refuse a path before rendering, then render 20 variables and fail to open the file.
+fn file_errors(c: &mut Criterion) {
+    let dir = tempfile::tempdir().expect("temporary working directory");
+    let working_dir = dir.path().to_str().expect("UTF-8 path");
+    let step = |config: &str| {
+        let host = MockHost::new();
+        let ctx = Context::new(&host, working_dir.into(), "variables".into());
+        let input = from_json_value(config).expect("valid input");
+        run(&WriteVariables, &ctx, input).into_wit()
+    };
+
+    let refused = json!({ "output": { "A": "1" }, "file": "../bad\r\nfile" }).to_string();
+    let result = step(&refused);
+    assert!(!result.successful);
+    assert_eq!(
+        result.error_message.as_deref(),
+        Some("Invalid file path '../bad\\r\\nfile' (must be a relative path within the working directory).")
+    );
+    c.bench_function("write_variables/refused_file", |b| {
+        b.iter(|| step(black_box(&refused)))
+    });
+
+    let mut output: Map<String, Value> = (0..19)
+        .map(|i| (format!("VAR_{i}"), json!(format!("1.2.{i}"))))
+        .collect();
+    output.insert("NOTES".into(), json!("- Fix a bug\r\n".repeat(200)));
+    let missing = json!({ "output": output, "file": "missing\r\ndir/out.env" }).to_string();
+    let result = step(&missing);
+    assert!(!result.successful);
+    let message = result.error_message.expect("the step must fail");
+    assert!(
+        message.starts_with("Failed to write 'missing\\r\\ndir/out.env': "),
+        "{message}"
+    );
+    c.bench_function("write_variables/failed_write", |b| {
+        b.iter(|| step(black_box(&missing)))
     });
 }
 
@@ -114,5 +153,5 @@ fn related_items(c: &mut Criterion) {
     });
 }
 
-criterion_group!(benches, refused_key, related_items);
+criterion_group!(benches, refused_key, file_errors, related_items);
 criterion_main!(benches);
