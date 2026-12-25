@@ -290,6 +290,19 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_write_error_after_opening_the_file_fails_the_step() {
+        let dir = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink("/dev/full", dir.path().join("full")).unwrap();
+        let host = MockHost::new();
+        let ctx = Context::new(&host, dir.path().to_str().unwrap().into(), "s".into());
+        let w = run(&WriteVariables, &ctx, cfg(&[("A", "1")], &[], "full")).into_wit();
+        assert!(!w.successful);
+        let message = w.error_message.expect("the step must fail");
+        assert!(message.starts_with("Failed to write 'full': "), "{message}");
+    }
+
     #[test]
     fn rejects_path_traversal() {
         let dir = tempfile::tempdir().unwrap();
