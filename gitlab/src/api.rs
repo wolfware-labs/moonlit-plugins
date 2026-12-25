@@ -91,6 +91,25 @@ pub fn get_paginated(
     ))
 }
 
+/// GET the first `count` items of the listing at `path` (relative to `api_base`, with no
+/// query) in one request. The flag says whether GitLab has more. The next page is never
+/// requested, so its link is not checked.
+pub fn get_first(
+    ctx: &Context,
+    api_base: &str,
+    token: &str,
+    path: &str,
+    count: usize,
+) -> Result<(Vec<Value>, bool), String> {
+    let url = format!("{api_base}{path}?per_page={count}");
+    let resp = auth(ctx.http().get(url.as_str()), token).send()?;
+    check_status(&resp)?;
+    let mut items: Vec<Value> = resp.json()?;
+    let more = items.len() > count || next_entry(&resp).is_some();
+    items.truncate(count);
+    Ok((items, more))
+}
+
 /// POST `body` to `path` (relative to `api_base`).
 pub fn post_json(
     ctx: &Context,

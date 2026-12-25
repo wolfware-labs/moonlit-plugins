@@ -14,6 +14,9 @@ use crate::context::{resolve_context, GitlabContext};
 /// Most merge requests one run looks up the closed issues of, each with its own request.
 const MAX_ISSUE_LOOKUPS: usize = 500;
 
+/// Most issues taken from one merge request, all in one request. GitLab's largest page is 100.
+const MAX_ISSUES_PER_MERGE_REQUEST: usize = 50;
+
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 struct CommitRef {
@@ -122,13 +125,14 @@ fn oldest_update(commits: &[CommitRef]) -> Option<DateTime<Utc>> {
 }
 
 /// Looks up the issues that `mrs` close, newest first. An issue that several close is
-/// credited to the first of them.
+/// credited to the first of them. Returns them with a warning for each merge request
+/// that closes more than `MAX_ISSUES_PER_MERGE_REQUEST`.
 fn look_up_issues(
     ctx: &Context,
     token: &str,
     context: &GitlabContext,
     mrs: &[MrOut],
-) -> Result<Vec<IssueOut>, String> {
+) -> Result<(Vec<IssueOut>, Vec<String>), String> {
     if mrs.len() > MAX_ISSUE_LOOKUPS {
         return Err(format!(
             "The commits match {} merge requests, and related-items looks up the issues of at most {MAX_ISSUE_LOOKUPS}. \
@@ -139,13 +143,26 @@ fn look_up_issues(
 
     let mut seen: HashSet<i64> = HashSet::new();
     let mut issues = Vec::new();
+    let mut warnings = Vec::new();
     for mr in mrs {
         // GitLab's own list of the issues that the merge closes.
         let path = format!(
             "/projects/{}/merge_requests/{}/closes_issues",
             context.project_id, mr.iid
         );
-        let closed = api::get_paginated(ctx, &context.api_base(), token, &path)?;
+        let (closed, more) = api::get_first(
+            ctx,
+            &context.api_base(),
+            token,
+            &path,
+            MAX_ISSUES_PER_MERGE_REQUEST,
+        )?;
+        if more {
+            warnings.push(format!(
+                "Some issues closed by merge request !{} were skipped: the limit is {MAX_ISSUES_PER_MERGE_REQUEST} per merge request.",
+                mr.iid
+            ));
+        }
         for v in &closed {
             let iid = v["iid"].as_i64().unwrap_or(0);
             if !seen.insert(iid) {
@@ -164,7 +181,7 @@ fn look_up_issues(
         }
     }
     issues.sort_by(|a, b| b.created_at.cmp(&a.created_at));
-    Ok(issues)
+    Ok((issues, warnings))
 }
 
 #[derive(Default)]
@@ -230,20 +247,23 @@ impl Middleware for RelatedItems {
             mrs.sort_by(|a, b| b.created_at.cmp(&a.created_at));
         }
 
-        let issues = if cfg.include_issues {
+        let (issues, warnings) = if cfg.include_issues {
             match look_up_issues(ctx, &token, &context, &mrs) {
                 Ok(issues) => issues,
                 Err(e) => return MiddlewareResult::failure(e),
             }
         } else {
-            Vec::new()
+            Default::default()
         };
 
-        MiddlewareResult::ok(RelatedItemsOutput {
+        let result = MiddlewareResult::ok(RelatedItemsOutput {
             mrs: mrs.clone(),
             prs: mrs,
             issues,
-        })
+        });
+        warnings
+            .into_iter()
+            .fold(result, |result, warning| result.with_warning(warning))
     }
 }
 
@@ -381,7 +401,7 @@ mod tests {
         assert_eq!(issues[0]["mergeRequestIid"], 7);
         assert_eq!(
             host.recorded_requests()[1].path_with_query,
-            "/api/v4/projects/o%2Fr/merge_requests/7/closes_issues?per_page=100"
+            "/api/v4/projects/o%2Fr/merge_requests/7/closes_issues?per_page=50"
         );
     }
 
@@ -709,5 +729,57 @@ mod tests {
             assert!(found.error.is_some(), "{status}");
             assert_eq!(found.paths.len(), 2, "{status}");
         }
+    }
+
+    #[test]
+    fn issues_over_the_limit_of_one_merge_request_are_skipped_with_a_warning() {
+        // The link is not followed, so its address does not matter.
+        for next in [
+            "https://gitlab.com/api/v4/next?page=2",
+            "http://gitlab.internal/api/v4/next?page=2",
+        ] {
+            let long = Closing {
+                next: Some(next),
+                ..closing(1..=50)
+            };
+            let found = linked(&[long, closing([51])]);
+            assert_eq!(found.error, None, "{next}");
+            assert_eq!(found.issues.len(), 51, "{next}");
+            assert_eq!(found.issues.last(), Some(&(51, 1)), "{next}");
+            assert_eq!(
+                found.paths[1..],
+                [
+                    "/api/v4/projects/o%2Fr/merge_requests/2/closes_issues?per_page=50",
+                    "/api/v4/projects/o%2Fr/merge_requests/1/closes_issues?per_page=50",
+                ],
+                "{next}"
+            );
+            assert_eq!(
+                found.warnings,
+                ["Some issues closed by merge request !2 were skipped: the limit is 50 per merge request."],
+                "{next}"
+            );
+        }
+    }
+
+    #[test]
+    fn exactly_the_limit_of_one_merge_request_gives_no_warning() {
+        let found = linked(&[closing(1..=50)]);
+        assert_eq!(found.error, None);
+        assert_eq!(found.issues.len(), 50);
+        assert!(found.warnings.is_empty(), "{:?}", found.warnings);
+    }
+
+    #[test]
+    fn oversized_page_without_a_next_link_keeps_the_first_50_issues_and_warns() {
+        let found = linked(&[closing(1..=51)]);
+        assert_eq!(found.error, None);
+        let expected: Vec<_> = (1..=50).map(|iid| (iid, 1)).collect();
+        assert_eq!(found.issues, expected);
+        assert_eq!(found.paths.len(), 2);
+        assert_eq!(
+            found.warnings,
+            ["Some issues closed by merge request !1 were skipped: the limit is 50 per merge request."]
+        );
     }
 }
