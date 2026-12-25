@@ -190,12 +190,13 @@ mod tests {
         let w = run(
             &WriteVariables,
             &ctx,
-            cfg(&[("NOTES", "line1\nline2\r")], &[], "moonlit.env"),
+            cfg(&[("NOTES", "it's\n\"C:\\app\"\r")], &[], "moonlit.env"),
         )
         .into_wit();
         assert!(w.successful);
         let written = std::fs::read_to_string(dir.path().join("moonlit.env")).unwrap();
-        assert_eq!(written, "NOTES=line1\\nline2\\r\n");
+        // Quotes and backslashes are written as they are.
+        assert_eq!(written, "NOTES=it's\\n\"C:\\app\"\\r\n");
     }
 
     #[test]
@@ -218,38 +219,43 @@ mod tests {
     }
 
     #[test]
-    fn line_break_in_a_refused_key_is_escaped() {
+    fn line_breaks_quotes_and_backslashes_in_a_refused_key_are_escaped() {
         let dir = tempfile::tempdir().unwrap();
         let host = MockHost::new();
         let ctx = Context::new(&host, dir.path().to_str().unwrap().into(), "s".into());
         let w = run(
             &WriteVariables,
             &ctx,
-            cfg(&[("bad\r\nkey", "x")], &[], "moonlit.env"),
+            cfg(&[("it's\r\n\"a\\b\"", "x")], &[], "moonlit.env"),
         )
         .into_wit();
         assert_eq!(
             w.error_message.as_deref(),
-            Some("Invalid variable name 'bad\\r\\nkey' (must match [A-Za-z_][A-Za-z0-9_]*).")
+            Some(
+                r#"Invalid variable name 'it\'s\r\n\"a\\b\"' (must match [A-Za-z_][A-Za-z0-9_]*)."#
+            )
         );
     }
 
     #[test]
-    fn line_break_in_a_colliding_key_is_escaped() {
+    fn line_breaks_quotes_and_backslashes_in_a_colliding_key_are_escaped() {
         let dir = tempfile::tempdir().unwrap();
         let host = MockHost::new();
         let ctx = Context::new(&host, dir.path().to_str().unwrap().into(), "s".into());
+        let key = "it's\r\n\"a\\b\"";
         let w = run(
             &WriteVariables,
             &ctx,
-            cfg(&[("bad\nkey", "1")], &[("bad\nkey", "2")], "moonlit.env"),
+            cfg(&[(key, "1")], &[(key, "2")], "moonlit.env"),
         )
         .into_wit();
         assert!(!w.successful);
         let messages: Vec<String> = host.logs().into_iter().map(|(_, m)| m).collect();
         assert_eq!(
             messages,
-            ["Variable 'bad\\nkey' defined in both output and environment; using the environment value."]
+            [
+                r#"Variable 'it\'s\r\n\"a\\b\"' defined in both output and environment; using the environment value."#
+            ]
         );
     }
 
@@ -280,12 +286,13 @@ mod tests {
         let w = run(
             &WriteVariables,
             &ctx,
-            cfg(&[("A", "1")], &[], "missing\r\ndir/a.env"),
+            cfg(&[("A", "1")], &[], "missing\r\ndir/a\\b.env"),
         )
         .into_wit();
         let message = w.error_message.expect("the step must fail");
+        // The backslash stays single, so a Windows path reads as it was given.
         assert!(
-            message.starts_with("Failed to write 'missing\\r\\ndir/a.env': "),
+            message.starts_with("Failed to write 'missing\\r\\ndir/a\\b.env': "),
             "{message}"
         );
     }
