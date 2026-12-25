@@ -452,6 +452,40 @@ mod tests {
     }
 
     #[test]
+    fn sorts_issues_by_created_at_desc() {
+        // One merge request closes two issues, the older one listed first by the API.
+        let mrs = br#"[
+            {"iid":7,"title":"a","description":"","state":"merged","created_at":"2026-02-01T00:00:00Z","updated_at":"x","merged_at":"y","merge_commit_sha":"aaa"}
+        ]"#;
+        let closes = br#"[
+            {"iid":41,"title":"old","description":"b","state":"closed","created_at":"2026-01-01T00:00:00Z","updated_at":"x","closed_at":"z"},
+            {"iid":42,"title":"new","description":"b","state":"closed","created_at":"2026-01-02T00:00:00Z","updated_at":"x","closed_at":"z"}
+        ]"#;
+        let host = MockHost::new()
+            .with_process_result(0, vec![origin()])
+            .with_http_response(200, mrs)
+            .with_http_response(200, closes);
+        let sh = GitlabShared::default();
+        let cfg = pc();
+        let ctx = ctx_with(&host, &sh, &cfg);
+        let config = RelatedItemsInput {
+            commits: vec![CommitRef {
+                sha: "aaa".into(),
+                date: None,
+            }],
+            include_merge_requests: true,
+            include_issues: true,
+        };
+        let w = run(&RelatedItems, &ctx, config).into_wit();
+        assert!(w.successful, "{:?}", w.error_message);
+        let m: std::collections::HashMap<_, _> = w.output.into_iter().collect();
+        let issues: Value = serde_json::from_str(&m["issues"]).unwrap();
+        assert_eq!(issues.as_array().unwrap().len(), 2);
+        assert_eq!(issues[0]["iid"], 42, "newest issue first");
+        assert_eq!(issues[1]["iid"], 41);
+    }
+
+    #[test]
     fn dedups_issue_closed_by_multiple_mrs() {
         // Two matched MRs whose closes_issues both return issue 42 → one issue out.
         let mrs = br#"[
@@ -578,6 +612,42 @@ mod tests {
         let page = || vec![merge_request(1, "aaa")];
         let (iids, _) = listed(&[("aaa", None)], &[page(), page()]);
         assert_eq!(iids, [1]);
+    }
+
+    #[test]
+    fn a_failed_listing_fails_the_step() {
+        let outside = "<https://other.example/api/v4/x>; rel=\"next\"";
+        for (status, headers, expected) in [
+            (
+                200,
+                vec![("link".to_string(), outside.to_string())],
+                "GitLab API returned a next page link that is not under https://gitlab.com/api/v4: ",
+            ),
+            (500, Vec::new(), "GitLab API request failed (HTTP 500): "),
+        ] {
+            // The page holds a match, so a step that went on would ask for its issues.
+            let page = serde_json::to_vec(&[merge_request(1, "aaa")]).unwrap();
+            let host = MockHost::new()
+                .with_process_result(0, vec![origin()])
+                .with_http_response_headers(status, headers, &page);
+            let sh = GitlabShared::default();
+            let cfg = pc();
+            let ctx = ctx_with(&host, &sh, &cfg);
+            let config = RelatedItemsInput {
+                commits: vec![CommitRef {
+                    sha: "aaa".into(),
+                    date: None,
+                }],
+                include_merge_requests: true,
+                include_issues: true,
+            };
+            let w = run(&RelatedItems, &ctx, config).into_wit();
+            assert!(!w.successful, "{expected}");
+            assert!(w.output.is_empty(), "{expected}");
+            let error = w.error_message.unwrap_or_default();
+            assert!(error.starts_with(expected), "{error}");
+            assert_eq!(host.recorded_requests().len(), 1, "{expected}");
+        }
     }
 
     /// GitLab's reply to one request for the issues a merge request closes.

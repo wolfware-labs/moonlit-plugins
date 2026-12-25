@@ -140,6 +140,14 @@ mod tests {
 
     const BASE: &str = "https://gitlab.com/api/v4";
 
+    /// The token that a recorded request with these headers carries.
+    fn token(headers: &[(String, String)]) -> Option<&str> {
+        headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("private-token"))
+            .map(|(_, value)| value.as_str())
+    }
+
     #[test]
     fn get_attaches_private_token_and_per_page() {
         let host = MockHost::new().with_http_response(200, b"[]");
@@ -188,6 +196,20 @@ mod tests {
             host.recorded_requests()[1].path_with_query,
             "/api/v4/x?page=2"
         );
+        assert_eq!(token(&host.recorded_requests()[1].headers), Some("tok"));
+    }
+
+    #[test]
+    fn get_first_sends_one_request_with_the_token_and_the_count() {
+        let host = MockHost::new().with_http_response(200, b"[{\"iid\":1}]");
+        let ctx = Context::new(&host, "/w".into(), "s".into());
+        let (items, more) = get_first(&ctx, BASE, "tok", "/x", 50).unwrap();
+        assert_eq!(items.len(), 1);
+        assert!(!more);
+        let reqs = host.recorded_requests();
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].path_with_query, "/api/v4/x?per_page=50");
+        assert_eq!(token(&reqs[0].headers), Some("tok"));
     }
 
     #[test]
@@ -232,6 +254,7 @@ mod tests {
         assert_eq!(reqs[0].method, HttpMethod::Post);
         assert_eq!(reqs[0].path_with_query, "/api/v4/projects/o%2Fr/releases");
         assert_eq!(reqs[0].body.as_deref().unwrap(), br#"{"name":"1.0"}"#);
+        assert_eq!(token(&reqs[0].headers), Some("tok"));
     }
 
     #[test]
@@ -252,6 +275,7 @@ mod tests {
             reqs[0].path_with_query,
             "/api/v4/projects/o%2Fr/issues/9?add_labels=released"
         );
+        assert_eq!(token(&reqs[0].headers), Some("tok"));
     }
 
     fn page_with_link(host: MockHost, link: &str) -> MockHost {
