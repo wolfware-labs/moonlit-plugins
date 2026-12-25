@@ -239,6 +239,29 @@ fn create_release(c: &mut Criterion) {
     c.bench_function("create_release/hundred_items", |b| {
         b.iter(|| create_release_step(black_box(&config), 200))
     });
+
+    let config = json!({
+        "name": "1.0.0",
+        "tag": "v1.0.0",
+        "body": "notes",
+        "pullRequests": items(1, 60),
+        "issues": items(1001, 60),
+    })
+    .to_string();
+
+    let (result, host) = create_release_step(&config, 100);
+    assert!(result.is_success(), "{:?}", result.error_message());
+    assert_eq!(host.recorded_requests().len(), 101);
+    assert!(host.logs().is_empty());
+    assert_eq!(
+        result.warnings(),
+        ["Skipped 20 of 120 related pull requests and issues: \
+          create-release comments on and labels at most 100."]
+    );
+
+    c.bench_function("create_release/over_limit", |b| {
+        b.iter(|| create_release_step(black_box(&config), 100))
+    });
 }
 
 criterion_group!(
