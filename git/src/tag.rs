@@ -2,6 +2,7 @@
 
 use crate::shared::{ensure_repo, git};
 use moonlit_pdk::prelude::*;
+use moonlit_pdk::process::Output;
 
 #[derive(Deserialize, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", default)]
@@ -9,11 +10,40 @@ pub struct TagInput {
     /// Name of the tag to create (e.g. "v1.2.0"). Required.
     tag_name: String,
     /// Annotation message. When set, creates an annotated tag instead of a lightweight one.
+    /// Defaults to the tag name when git signs every tag (`tag.gpgSign`).
     message: Option<String>,
 }
 
 #[derive(Default)]
 pub struct Tag;
+
+/// Whether git is set to sign every tag (`tag.gpgSign`). A signed tag needs a message.
+fn signs_tags(ctx: &Context) -> Result<bool, String> {
+    let setting = git(ctx)
+        .args([
+            "config",
+            "--type=bool",
+            "--default",
+            "false",
+            "--get",
+            "tag.gpgSign",
+        ])
+        .run()?;
+    if setting.success() {
+        Ok(setting.stdout().trim() == "true")
+    } else {
+        Err(failure_text(&setting))
+    }
+}
+
+/// The exit code, then the error git printed, such as why it could not sign.
+fn failure_text(output: &Output) -> String {
+    let phrase = format!("Git command failed with exit code {}", output.exit_code);
+    match output.stderr().trim() {
+        "" => phrase,
+        error => format!("{phrase}: {error}"),
+    }
+}
 
 impl Middleware for Tag {
     const NAME: &'static str = "tag";
@@ -44,28 +74,20 @@ impl Middleware for Tag {
             Ok(_) => {}
             Err(e) => return MiddlewareResult::failure(e),
         }
-        let created = match cfg.message.as_deref().filter(|m| !m.is_empty()) {
-            // Options (`-a`, `-m <msg>`) precede `--end-of-options`; the tag name follows it.
-            Some(m) => git(ctx)
-                .arg("tag")
-                .arg("-a")
-                .arg("-m")
-                .arg(m)
-                .arg("--end-of-options")
-                .arg(&cfg.tag_name)
-                .run(),
-            None => git(ctx)
-                .arg("tag")
-                .arg("--end-of-options")
-                .arg(&cfg.tag_name)
-                .run(),
+        let tag = git(ctx).arg("tag");
+        let tag = match cfg.message.as_deref().filter(|m| !m.is_empty()) {
+            Some(m) => tag.args(["-a", "-m", m]),
+            None => match signs_tags(ctx) {
+                // By default git drops a message that starts with `#`, as a tag name may.
+                Ok(true) => tag.args(["-s", "--cleanup=whitespace", "-m", &cfg.tag_name]),
+                Ok(false) => tag,
+                Err(e) => return MiddlewareResult::failure(e),
+            },
         };
-        match created {
+        // The options above precede `--end-of-options`; the tag name follows it.
+        match tag.arg("--end-of-options").arg(&cfg.tag_name).run() {
             Ok(o) if o.success() => MiddlewareResult::ok(NoOutput {}),
-            Ok(o) => MiddlewareResult::failure(format!(
-                "Git command failed with exit code {}",
-                o.exit_code
-            )),
+            Ok(o) => MiddlewareResult::failure(failure_text(&o)),
             Err(e) => MiddlewareResult::failure(e),
         }
     }
@@ -82,6 +104,21 @@ mod tests {
             stream: StdioStream::Stdout,
             text: text.to_string(),
         }
+    }
+
+    fn err(text: &str) -> OutputChunk {
+        OutputChunk {
+            stream: StdioStream::Stderr,
+            text: text.to_string(),
+        }
+    }
+
+    /// A repository without the tag, where `tag.gpgSign` reads as `signs_tags`.
+    fn untagged(signs_tags: &str) -> MockHost {
+        MockHost::new()
+            .with_process_result(0, vec![out(".git")]) // ensure_repo
+            .with_process_result(0, vec![]) // tag -l: not found
+            .with_process_result(0, vec![out(signs_tags)]) // config tag.gpgSign
     }
 
     #[test]
@@ -121,10 +158,7 @@ mod tests {
 
     #[test]
     fn lightweight_tag_when_no_message() {
-        let host = MockHost::new()
-            .with_process_result(0, vec![out(".git")]) // ensure_repo
-            .with_process_result(0, vec![]) // tag -l: not found
-            .with_process_result(0, vec![]); // tag <name>
+        let host = untagged("false").with_process_result(0, vec![]); // tag <name>
         let ctx = Context::new(&host, "/repo".into(), "s".into());
         let cfg = TagInput {
             tag_name: "v2.0.0".to_string(),
@@ -132,7 +166,92 @@ mod tests {
         };
         assert!(run(&Tag, &ctx, cfg).is_success());
         let cmds = host.recorded_commands();
-        assert_eq!(cmds[2].args, vec!["tag", "--end-of-options", "v2.0.0"]);
+        assert_eq!(
+            cmds[2].args,
+            vec![
+                "config",
+                "--type=bool",
+                "--default",
+                "false",
+                "--get",
+                "tag.gpgSign"
+            ]
+        );
+        assert_eq!(cmds[3].args, vec!["tag", "--end-of-options", "v2.0.0"]);
+    }
+
+    #[test]
+    fn signed_tag_named_in_its_message_when_git_signs_tags() {
+        // An empty message counts as none.
+        for message in [None, Some(String::new())] {
+            let host = untagged("true").with_process_result(0, vec![]); // tag -s ...
+            let ctx = Context::new(&host, "/repo".into(), "s".into());
+            let cfg = TagInput {
+                tag_name: "v2.0.0".to_string(),
+                message,
+            };
+            assert!(run(&Tag, &ctx, cfg).is_success());
+            let cmds = host.recorded_commands();
+            assert_eq!(
+                cmds[3].args,
+                vec![
+                    "tag",
+                    "-s",
+                    "--cleanup=whitespace",
+                    "-m",
+                    "v2.0.0",
+                    "--end-of-options",
+                    "v2.0.0"
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn a_failure_shows_the_error_of_git() {
+        let in_repo = || {
+            MockHost::new()
+                .with_process_result(0, vec![out(".git")]) // ensure_repo
+                .with_process_result(0, vec![]) // tag -l: not found
+        };
+        let bad_setting = "fatal: bad boolean config value 'maybe' for 'tag.gpgsign'";
+        let cases = [
+            (
+                in_repo().with_process_result(128, vec![err(bad_setting)]),
+                format!("Git command failed with exit code 128: {bad_setting}"),
+            ),
+            (
+                in_repo().with_process_error("spawn failed"),
+                "spawn failed".to_string(),
+            ),
+            (
+                untagged("true").with_process_result(
+                    128,
+                    vec![
+                        err("error: gpg failed to sign the data"),
+                        err("error: unable to sign the tag"),
+                        err(""),
+                    ],
+                ),
+                "Git command failed with exit code 128: error: gpg failed to sign the data\n\
+                 error: unable to sign the tag"
+                    .to_string(),
+            ),
+            (
+                untagged("false").with_process_result(1, vec![]),
+                "Git command failed with exit code 1".to_string(),
+            ),
+        ];
+        for (host, message) in cases {
+            let ctx = Context::new(&host, "/repo".into(), "s".into());
+            let cfg = TagInput {
+                tag_name: "v2.0.0".to_string(),
+                ..Default::default()
+            };
+            let w = run(&Tag, &ctx, cfg).into_wit();
+            assert!(!w.successful, "{message}");
+            assert_eq!(w.error_message, Some(message));
+        }
     }
 
     #[test]
@@ -165,10 +284,7 @@ mod tests {
     fn dash_leading_tag_name_is_guarded_by_end_of_options() {
         // A config value like "-d" must reach git as a positional (after the
         // end-of-options marker), never as the `-d`/`--delete` flag.
-        let host = MockHost::new()
-            .with_process_result(0, vec![out(".git")]) // ensure_repo
-            .with_process_result(0, vec![]) // tag -l: not found
-            .with_process_result(0, vec![]); // tag <name>
+        let host = untagged("false").with_process_result(0, vec![]); // tag <name>
         let ctx = Context::new(&host, "/repo".into(), "s".into());
         let cfg = TagInput {
             tag_name: "-d".to_string(),
@@ -177,6 +293,6 @@ mod tests {
         assert!(run(&Tag, &ctx, cfg).is_success());
         let cmds = host.recorded_commands();
         assert_eq!(cmds[1].args, vec!["tag", "-l", "--end-of-options", "-d"]);
-        assert_eq!(cmds[2].args, vec!["tag", "--end-of-options", "-d"]);
+        assert_eq!(cmds[3].args, vec!["tag", "--end-of-options", "-d"]);
     }
 }

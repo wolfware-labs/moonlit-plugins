@@ -39,6 +39,27 @@ const NO_SUCH_TAG: Call = Call {
     lines: &[],
 };
 
+const SIGNING_SETTING: &[&str] = &[
+    "config",
+    "--type=bool",
+    "--default",
+    "false",
+    "--get",
+    "tag.gpgSign",
+];
+
+const SIGNING_OFF: Call = Call {
+    args: SIGNING_SETTING,
+    exit_code: 0,
+    lines: &[(StdioStream::Stdout, "false")],
+};
+
+const SIGNING_ON: Call = Call {
+    args: SIGNING_SETTING,
+    exit_code: 0,
+    lines: &[(StdioStream::Stdout, "true")],
+};
+
 const CASES: &[Case] = &[
     Case {
         name: "tag/lightweight",
@@ -46,8 +67,32 @@ const CASES: &[Case] = &[
         calls: &[
             IN_REPOSITORY,
             NO_SUCH_TAG,
+            SIGNING_OFF,
             Call {
                 args: &["tag", "--end-of-options", "v1.2.0"],
+                exit_code: 0,
+                lines: &[],
+            },
+        ],
+        error: None,
+    },
+    Case {
+        name: "tag/signed",
+        config: r#"{"tagName":"v1.2.0"}"#,
+        calls: &[
+            IN_REPOSITORY,
+            NO_SUCH_TAG,
+            SIGNING_ON,
+            Call {
+                args: &[
+                    "tag",
+                    "-s",
+                    "--cleanup=whitespace",
+                    "-m",
+                    "v1.2.0",
+                    "--end-of-options",
+                    "v1.2.0",
+                ],
                 exit_code: 0,
                 lines: &[],
             },
@@ -76,7 +121,10 @@ const CASES: &[Case] = &[
                 ],
             },
         ],
-        error: Some("Git command failed with exit code 128"),
+        error: Some(
+            "Git command failed with exit code 128: error: gpg failed to sign the data\n\
+             error: unable to sign the tag",
+        ),
     },
 ];
 
