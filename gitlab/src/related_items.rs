@@ -9,7 +9,10 @@ use serde_json::Value;
 
 use crate::api;
 use crate::config::GitlabPluginConfig;
-use crate::context::resolve_context;
+use crate::context::{resolve_context, GitlabContext};
+
+/// Most merge requests one run looks up the closed issues of, each with its own request.
+const MAX_ISSUE_LOOKUPS: usize = 500;
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -118,6 +121,52 @@ fn oldest_update(commits: &[CommitRef]) -> Option<DateTime<Utc>> {
     dates?.into_iter().min().map(|t| t - TimeDelta::days(1))
 }
 
+/// Looks up the issues that `mrs` close, newest first. An issue that several close is
+/// credited to the first of them.
+fn look_up_issues(
+    ctx: &Context,
+    token: &str,
+    context: &GitlabContext,
+    mrs: &[MrOut],
+) -> Result<Vec<IssueOut>, String> {
+    if mrs.len() > MAX_ISSUE_LOOKUPS {
+        return Err(format!(
+            "The commits match {} merge requests, and related-items looks up the issues of at most {MAX_ISSUE_LOOKUPS}. \
+             Pass fewer commits, or set includeIssues to false.",
+            mrs.len()
+        ));
+    }
+
+    let mut seen: HashSet<i64> = HashSet::new();
+    let mut issues = Vec::new();
+    for mr in mrs {
+        // GitLab's own list of the issues that the merge closes.
+        let path = format!(
+            "/projects/{}/merge_requests/{}/closes_issues",
+            context.project_id, mr.iid
+        );
+        let closed = api::get_paginated(ctx, &context.api_base(), token, &path)?;
+        for v in &closed {
+            let iid = v["iid"].as_i64().unwrap_or(0);
+            if !seen.insert(iid) {
+                continue;
+            }
+            issues.push(IssueOut {
+                iid,
+                title: s(v, "title"),
+                description: opt(v, "description"),
+                state: s(v, "state"),
+                created_at: s(v, "created_at"),
+                updated_at: s(v, "updated_at"),
+                closed_at: opt(v, "closed_at"),
+                merge_request_iid: mr.iid,
+            });
+        }
+    }
+    issues.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    Ok(issues)
+}
+
 #[derive(Default)]
 pub struct RelatedItems;
 
@@ -181,42 +230,14 @@ impl Middleware for RelatedItems {
             mrs.sort_by(|a, b| b.created_at.cmp(&a.created_at));
         }
 
-        let mut issues: Vec<IssueOut> = Vec::new();
-        if cfg.include_issues {
-            // GitLab's native linked-issues endpoint: GET .../merge_requests/:iid/closes_issues.
-            let mut seen: HashSet<i64> = HashSet::new();
-            for mr in &mrs {
-                let closed = match api::get_paginated(
-                    ctx,
-                    &api_base,
-                    &token,
-                    &format!(
-                        "/projects/{}/merge_requests/{}/closes_issues",
-                        context.project_id, mr.iid
-                    ),
-                ) {
-                    Ok(v) => v,
-                    Err(e) => return MiddlewareResult::failure(e),
-                };
-                for v in &closed {
-                    let iid = v["iid"].as_i64().unwrap_or(0);
-                    if !seen.insert(iid) {
-                        continue;
-                    }
-                    issues.push(IssueOut {
-                        iid,
-                        title: s(v, "title"),
-                        description: opt(v, "description"),
-                        state: s(v, "state"),
-                        created_at: s(v, "created_at"),
-                        updated_at: s(v, "updated_at"),
-                        closed_at: opt(v, "closed_at"),
-                        merge_request_iid: mr.iid,
-                    });
-                }
+        let issues = if cfg.include_issues {
+            match look_up_issues(ctx, &token, &context, &mrs) {
+                Ok(issues) => issues,
+                Err(e) => return MiddlewareResult::failure(e),
             }
-            issues.sort_by(|a, b| b.created_at.cmp(&a.created_at));
-        }
+        } else {
+            Vec::new()
+        };
 
         MiddlewareResult::ok(RelatedItemsOutput {
             mrs: mrs.clone(),
@@ -537,5 +558,156 @@ mod tests {
         let page = || vec![merge_request(1, "aaa")];
         let (iids, _) = listed(&[("aaa", None)], &[page(), page()]);
         assert_eq!(iids, [1]);
+    }
+
+    /// GitLab's reply to one request for the issues a merge request closes.
+    struct Closing {
+        status: u16,
+        iids: Vec<i64>,
+        next: Option<&'static str>,
+    }
+
+    fn closing(iids: impl IntoIterator<Item = i64>) -> Closing {
+        Closing {
+            status: 200,
+            iids: iids.into_iter().collect(),
+            next: None,
+        }
+    }
+
+    struct Linked {
+        error: Option<String>,
+        warnings: Vec<String>,
+        /// Each issue's iid, and the iid of the merge request it is credited to.
+        issues: Vec<(i64, i64)>,
+        paths: Vec<String>,
+    }
+
+    /// Runs the step, issues included, on one matching merge request per reply. The first
+    /// reply is for the first merge request in the output, which has the highest iid; the
+    /// last one is for merge request 1.
+    fn linked(replies: &[Closing]) -> Linked {
+        let mrs: Vec<Value> = (1..=replies.len())
+            .map(|n| {
+                let mut mr = merge_request(n as i64, "aaa");
+                mr["created_at"] = format!("2026-01-01T00:{:02}:{:02}Z", n / 60, n % 60).into();
+                mr
+            })
+            .collect();
+        // The mock host can hold more merge requests on one page than GitLab sends.
+        let mut host = MockHost::new()
+            .with_process_result(0, vec![origin()])
+            .with_http_response(200, &serde_json::to_vec(&mrs).unwrap());
+        for reply in replies {
+            let issues: Vec<Value> = reply
+                .iids
+                .iter()
+                .map(|iid| serde_json::json!({ "iid": iid }))
+                .collect();
+            let headers = reply
+                .next
+                .map(|url| ("link".to_string(), format!("<{url}>; rel=\"next\"")))
+                .into_iter()
+                .collect();
+            host = host.with_http_response_headers(
+                reply.status,
+                headers,
+                &serde_json::to_vec(&issues).unwrap(),
+            );
+        }
+        let sh = GitlabShared::default();
+        let cfg = pc();
+        let ctx = ctx_with(&host, &sh, &cfg);
+        let config = RelatedItemsInput {
+            commits: vec![CommitRef {
+                sha: "aaa".into(),
+                date: None,
+            }],
+            include_merge_requests: true,
+            include_issues: true,
+        };
+        let w = run(&RelatedItems, &ctx, config).into_wit();
+        let m: std::collections::HashMap<_, _> = w.output.into_iter().collect();
+        let issues: Vec<Value> = m
+            .get("issues")
+            .map(|issues| serde_json::from_str(issues).unwrap())
+            .unwrap_or_default();
+        Linked {
+            error: w.error_message,
+            warnings: w.warnings,
+            issues: issues
+                .iter()
+                .map(|issue| {
+                    let iid = |key: &str| issue[key].as_i64().unwrap();
+                    (iid("iid"), iid("mergeRequestIid"))
+                })
+                .collect(),
+            paths: host
+                .recorded_requests()
+                .into_iter()
+                .map(|r| r.path_with_query)
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn without_merge_requests_nothing_is_requested() {
+        let host = MockHost::new().with_process_result(0, vec![origin()]);
+        let sh = GitlabShared::default();
+        let cfg = pc();
+        let ctx = ctx_with(&host, &sh, &cfg);
+        let config = RelatedItemsInput {
+            commits: vec![CommitRef {
+                sha: "aaa".into(),
+                date: None,
+            }],
+            include_merge_requests: false,
+            include_issues: true,
+        };
+        let w = run(&RelatedItems, &ctx, config).into_wit();
+        assert!(w.successful, "{:?}", w.error_message);
+        assert!(w.output.is_empty());
+        assert!(host.recorded_requests().is_empty());
+    }
+
+    #[test]
+    fn an_issue_two_merge_requests_close_is_credited_to_the_first_in_the_output() {
+        let found = linked(&[closing([5, 7]), closing([5, 6])]);
+        assert_eq!(found.error, None);
+        assert_eq!(found.issues, [(5, 2), (7, 2), (6, 1)]);
+        assert_eq!(found.paths.len(), 1 + 2);
+        assert!(found.warnings.is_empty(), "{:?}", found.warnings);
+    }
+
+    #[test]
+    fn too_many_merge_requests_fail_before_the_first_issue_lookup() {
+        let replies: Vec<Closing> = (0..501).map(|_| closing([])).collect();
+        let found = linked(&replies);
+        assert_eq!(
+            found.error.as_deref(),
+            Some("The commits match 501 merge requests, and related-items looks up the issues of at most 500. Pass fewer commits, or set includeIssues to false.")
+        );
+        assert_eq!(found.paths.len(), 1);
+    }
+
+    #[test]
+    fn the_issue_lookup_limit_itself_is_allowed() {
+        let replies: Vec<Closing> = (0..500).map(|_| closing([])).collect();
+        let found = linked(&replies);
+        assert_eq!(found.error, None);
+        assert_eq!(found.paths.len(), 1 + 500);
+    }
+
+    #[test]
+    fn a_failed_issue_lookup_fails_the_step() {
+        for status in [401, 403, 404, 429, 500] {
+            let failed = Closing {
+                status,
+                ..closing([])
+            };
+            let found = linked(&[failed, closing([1])]);
+            assert!(found.error.is_some(), "{status}");
+            assert_eq!(found.paths.len(), 2, "{status}");
+        }
     }
 }
