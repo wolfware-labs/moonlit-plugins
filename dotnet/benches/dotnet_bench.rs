@@ -91,15 +91,18 @@ fn check(dir: &Path, config: &str, case: &Case) {
             PACKAGE,
             "--source",
             "https://api.nuget.org/v3/index.json",
-            "--api-key",
-            "k",
             "--timeout",
             "30",
+            "--force-english-output",
         ],
         "{name}"
     );
     assert_eq!(cwd.as_deref(), dir.to_str(), "{name}");
-    assert!(env.is_empty(), "{name}: {env:?}");
+    assert_eq!(
+        *env,
+        [("NUGET_API_KEY".to_owned(), "k".to_owned())],
+        "{name}"
+    );
     assert_eq!(*stdin, None, "{name}");
 
     let logged: Vec<(LogLevel, String)> = case
