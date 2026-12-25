@@ -34,11 +34,13 @@ fn push_step(dir: &Path, config: &str, exit_code: i32, lines: &[&str]) -> MockHo
     let result = run(&Push, &ctx, input).into_wit();
     let message = result.error_message.unwrap_or_default();
     assert_eq!(result.successful, exit_code == 0, "{message}");
-    // Only a push that ran and failed says this; a missing package or key does not.
-    let refused = message.starts_with("Failed to push package: ");
-    assert_eq!(refused, exit_code != 0, "{message}");
-    // Only a failure the step does not recognize names the exit code.
-    assert!(!message.contains("exit code"), "{message}");
+    // A failed push must be the refused key: no other failure has this message.
+    let expected = if exit_code == 0 {
+        ""
+    } else {
+        "Failed to push package: Authentication error. Please check your API key and permissions."
+    };
+    assert_eq!(message, expected);
     host
 }
 
@@ -55,7 +57,7 @@ fn push(c: &mut Criterion) {
         "Your package was pushed.",
     ];
     let refused = [
-        "warn : No API Key was provided and no API Key could be found for 's'.",
+        "warn : The API key is invalid or has expired.",
         "error: Response status code does not indicate success: 401 (Unauthorized).",
     ];
 
