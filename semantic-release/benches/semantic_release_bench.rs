@@ -77,23 +77,26 @@ fn analyze(c: &mut Criterion) {
     });
 }
 
-/// The version after the commits that `analyze` stored: a stable one after 100 of them, then, after
-/// one, so the version work is what gets measured, the next prerelease of a branch and the first
-/// version of a project on that same branch.
-fn calculate_version(c: &mut Criterion) {
+/// The state a pipeline run has once `analyze` has stored `parsed`, a list of commits.
+fn stored(parsed: Value) -> SrShared {
     let shared = SrShared::default();
-    let stored = from_json_value(&commits().to_string()).expect("valid commits");
-    shared.commits.set(stored);
-    let one = SrShared::default();
-    let newest = json!([commit(0)]).to_string();
-    one.commits
-        .set(from_json_value(&newest).expect("a valid commit"));
+    let commits = from_json_value(&parsed.to_string()).expect("valid commits");
+    shared.commits.set(commits);
+    shared
+}
+
+/// The next version, from commits put in the state directly: `analyze` does not run here. The
+/// stable case reads 100 commits. The next prerelease of a branch, and the first version of a
+/// project on that branch, read one, so that copying commits does not hide the version work.
+fn calculate_version(c: &mut Criterion) {
+    let hundred = stored(commits());
+    let one = stored(json!([commit(0)]));
     let mappings = json!({ "canary": "alpha", "develop": "beta", "next": "rc" });
 
     for (name, shared, config, version) in [
         (
             "calculate_version/stable",
-            &shared,
+            &hundred,
             json!({ "branch": "main", "baseVersion": "1.4.2" }),
             "1.5.0+sha-0101010",
         ),
