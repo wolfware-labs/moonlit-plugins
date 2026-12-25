@@ -37,6 +37,8 @@ fn push_step(dir: &Path, config: &str, exit_code: i32, lines: &[&str]) -> MockHo
     // Only a push that ran and failed says this; a missing package or key does not.
     let refused = message.starts_with("Failed to push package: ");
     assert_eq!(refused, exit_code != 0, "{message}");
+    // Only a failure the step does not recognize names the exit code.
+    assert!(!message.contains("exit code"), "{message}");
     host
 }
 
