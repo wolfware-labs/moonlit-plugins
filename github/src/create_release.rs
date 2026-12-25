@@ -214,6 +214,38 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_release_request_fails_the_step_before_any_comment() {
+        for (status, body, expected) in [
+            (422, "taken", "GitHub API request failed (HTTP 422): taken"),
+            (
+                201,
+                "not json",
+                "response json: expected ident at line 1 column 2",
+            ),
+        ] {
+            let host = MockHost::new()
+                .with_process_result(0, vec![origin()])
+                .with_http_response(status, body.as_bytes());
+            let sh = GithubShared::default();
+            let pc = GithubPluginConfig { token: "t".into() };
+            let ctx = base(&host, &sh, &pc);
+            let cfg = CreateReleaseInput {
+                name: "1.0.0".into(),
+                tag: "v1.0.0".into(),
+                body: Some("notes".into()),
+                pull_requests: vec![ItemRef { number: 7 }],
+                ..Default::default()
+            };
+            let w = run(&CreateRelease, &ctx, cfg).into_wit();
+            assert!(!w.successful);
+            assert_eq!(w.error_message.as_deref(), Some(expected));
+            let requests = host.recorded_requests();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(requests[0].path_with_query, "/repos/o/r/releases");
+        }
+    }
+
+    #[test]
     fn creates_release_and_emits_name_and_url() {
         let host = MockHost::new()
             .with_process_result(0, vec![origin()]) // resolve_context
