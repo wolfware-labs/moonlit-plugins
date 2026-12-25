@@ -101,7 +101,7 @@ Creates a tag. An existing tag of the same name is left alone with a warning.
 | `tagName` | string, required | Name of the tag to create (e.g. `v1.2.0`). |
 | `message` | string | Annotation message. When set, creates an annotated tag instead of a lightweight one. Defaults to the tag name when Git signs every tag. |
 
-Without a `message`, the tag is lightweight and has no signature. If `tag.gpgSign` is true in your Git config, the step creates a signed tag instead, with the tag name as its message. A tag with a `message` is signed under the same setting.
+Without a `message`, the tag is lightweight and has no signature. If `tag.gpgSign` is true in your Git config, the step creates a signed tag instead, with the tag name as its message. A tag with a `message` is signed under the same setting. Lines of a `message` that start with `#` are kept.
 
 The step fails with Git's own error when Git cannot create or sign the tag.
 

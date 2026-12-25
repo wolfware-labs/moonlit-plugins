@@ -75,10 +75,10 @@ impl Middleware for Tag {
             Err(e) => return MiddlewareResult::failure(e),
         }
         let tag = git(ctx).arg("tag");
+        // By default git drops each line of a message that starts with `#`.
         let tag = match cfg.message.as_deref().filter(|m| !m.is_empty()) {
-            Some(m) => tag.args(["-a", "-m", m]),
+            Some(m) => tag.args(["-a", "--cleanup=whitespace", "-m", m]),
             None => match signs_tags(ctx) {
-                // By default git drops a message that starts with `#`, as a tag name may.
                 Ok(true) => tag.args(["-s", "--cleanup=whitespace", "-m", &cfg.tag_name]),
                 Ok(false) => tag,
                 Err(e) => return MiddlewareResult::failure(e),
@@ -272,6 +272,7 @@ mod tests {
             vec![
                 "tag",
                 "-a",
+                "--cleanup=whitespace",
                 "-m",
                 "release 2.0.0",
                 "--end-of-options",

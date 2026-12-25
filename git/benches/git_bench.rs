@@ -109,6 +109,7 @@ const CASES: &[Case] = &[
                 args: &[
                     "tag",
                     "-a",
+                    "--cleanup=whitespace",
                     "-m",
                     "release 1.2.0",
                     "--end-of-options",
