@@ -76,12 +76,17 @@ fn file_errors(c: &mut Criterion) {
 const PAGES: usize = 3;
 const MERGE_REQUESTS_PER_PAGE: usize = 100;
 
+/// When the merge request of this age (0 is the newest) was last updated, one an hour.
+fn updated_at(age: usize) -> String {
+    format!("2026-01-{:02}T{:02}:00:00Z", 28 - age / 24, 23 - age % 24)
+}
+
 /// Page `page` (from 0) of the merge request listing, newest first, one update an hour.
 fn merge_request_page(page: usize) -> Vec<u8> {
     let merge_requests: Vec<Value> = (0..MERGE_REQUESTS_PER_PAGE)
         .map(|i| {
             let age = page * MERGE_REQUESTS_PER_PAGE + i;
-            let updated = format!("2026-01-{:02}T{:02}:00:00Z", 28 - age / 24, 23 - age % 24);
+            let updated = updated_at(age);
             json!({
                 "iid": 1000 - age,
                 "title": format!("fix: change {age}"),
@@ -111,7 +116,7 @@ fn related_items_step(config: &str, pages: &[Vec<u8>], lookups: usize) -> MockHo
     for (i, page) in pages.iter().enumerate() {
         let link = (i + 1 < pages.len()).then(|| {
             let next = format!(
-                "<https://gitlab.com/api/v4/next?page={}>; rel=\"next\"",
+                "<https://gitlab.com/api/v4/projects/o%2Fr/merge_requests?page={}>; rel=\"next\"",
                 i + 2
             );
             ("link".to_string(), next)
@@ -153,5 +158,33 @@ fn related_items(c: &mut Criterion) {
     });
 }
 
-criterion_group!(benches, refused_key, file_errors, related_items);
+/// The 10 newest commits with their dates. GitLab filters the listing, so one page comes back.
+fn dated_related_items(c: &mut Criterion) {
+    let pages = [merge_request_page(0)];
+    let commits: Vec<Value> = (0..10)
+        .map(|age| json!({ "sha": format!("{age:040x}"), "date": updated_at(age) }))
+        .collect();
+    let config = json!({ "commits": commits }).to_string();
+
+    let sent = related_items_step(&config, &pages, commits.len()).recorded_requests();
+    assert_eq!(sent.len(), 1 + commits.len());
+    // A day before the oldest of the ten, 2026-01-28T14:00:00Z.
+    assert_eq!(
+        sent[0].path_with_query,
+        "/api/v4/projects/o%2Fr/merge_requests?state=merged&updated_after=2026-01-27T14:00:00Z&per_page=100"
+    );
+    for (age, request) in sent[1..].iter().enumerate() {
+        let iid = 1000 - age;
+        assert_eq!(
+            request.path_with_query,
+            format!("/api/v4/projects/o%2Fr/merge_requests/{iid}/closes_issues?per_page=50")
+        );
+    }
+
+    c.bench_function("related_items/dated_commits", |b| {
+        b.iter(|| related_items_step(black_box(&config), black_box(&pages), commits.len()))
+    });
+}
+
+criterion_group!(benches, refused_key, file_errors, related_items, dated_related_items);
 criterion_main!(benches);

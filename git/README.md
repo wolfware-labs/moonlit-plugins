@@ -71,6 +71,8 @@ Output: `branch`, `remoteUrl`.
 
 Finds the newest tag matching a pattern and remembers its commit SHA so a later `commits` step can start after it.
 
+A step that looks for a tag and finds none, or fails while looking, clears the SHA an earlier `latest-tag` step stored. A later `commits` step with no boundary of its own then lists the whole history up to `until`.
+
 | Input | Type | Description |
 | --- | --- | --- |
 | `prefix` | string | Plain text a tag must start with, in any case, stripped from `name` (e.g. `v`). |

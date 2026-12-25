@@ -108,3 +108,44 @@ fn moonlit_run_latest_tag_takes_the_prefix_as_plain_text() {
         .success()
         .stderr(contains("No matching tags found."));
 }
+
+#[test]
+fn moonlit_run_commits_ignores_the_tag_of_an_earlier_latest_tag_step() {
+    let dir = tempdir().unwrap();
+    setup(dir.path());
+    let yaml = format!(
+        "name: demo\n\
+         plugins:\n\
+         \x20 - name: git\n\
+         \x20   url: {url}\n\
+         \x20   permissions:\n\
+         \x20     exec: [git]\n\
+         stages:\n\
+         \x20 release:\n\
+         \x20   - name: first\n\
+         \x20     run: git.latest-tag\n\
+         \x20     config:\n\
+         \x20       prefix: v\n\
+         \x20   - name: second\n\
+         \x20     run: git.latest-tag\n\
+         \x20     config:\n\
+         \x20       prefix: other-\n\
+         \x20   - name: commits\n\
+         \x20     run: git.commits\n\
+         \x20   - name: mark\n\
+         \x20     run: git.tag\n\
+         \x20     config:\n\
+         \x20       tagName: count-$(output:commits:count)\n",
+        url = git_wasm_url()
+    );
+    fs::write(dir.path().join("release.yml"), yaml).unwrap();
+
+    moonlit()
+        .args(["run", "--output", "plain", "-w"])
+        .arg(dir.path())
+        .assert()
+        .success();
+
+    // The only commit is the one tagged v1.0.0: starting after that tag gives 0.
+    git(dir.path(), &["rev-parse", "--verify", "count-1"]);
+}

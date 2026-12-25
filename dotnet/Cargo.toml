@@ -10,7 +10,7 @@ description = "Moonlit first-party dotnet plugin."
 
 [lib]
 name = "dotnet"
-crate-type = ["cdylib"]
+crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 moonlit-pdk = "0.1"
@@ -26,6 +26,13 @@ moonlit-engine = { git = "https://github.com/wolfware-labs/moonlit", rev = "4262
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 assert_cmd = "2"
 predicates = "3"
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 
 [features]
 cli-e2e = []
+bench = []
+
+[[bench]]
+name = "dotnet_bench"
+harness = false
+required-features = ["bench"]

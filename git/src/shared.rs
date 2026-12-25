@@ -6,7 +6,8 @@ use moonlit_pdk::process::Command;
 /// Plugin-wide shared state (one instance per pipeline run).
 #[derive(Default)]
 pub struct GitShared {
-    /// Commit SHA of the tag `latest-tag` matched; read by `commits`.
+    /// Commit SHA of the tag the last `latest-tag` step matched, or `None` when it matched none;
+    /// read by `commits`.
     pub latest_tag_sha: Shared<Option<String>>,
 }
 

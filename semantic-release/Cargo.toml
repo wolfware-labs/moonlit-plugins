@@ -10,7 +10,7 @@ description = "Moonlit first-party semantic-release plugin."
 
 [lib]
 name = "semantic_release"
-crate-type = ["cdylib"]
+crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 moonlit-pdk = "0.1"
@@ -29,6 +29,13 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 tempfile = "3"
 assert_cmd = "2"
 predicates = "3"
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 
 [features]
 cli-e2e = []
+bench = []
+
+[[bench]]
+name = "semantic_release_bench"
+harness = false
+required-features = ["bench"]
