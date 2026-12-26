@@ -186,5 +186,11 @@ fn dated_related_items(c: &mut Criterion) {
     });
 }
 
-criterion_group!(benches, refused_key, file_errors, related_items, dated_related_items);
+criterion_group!(
+    benches,
+    refused_key,
+    file_errors,
+    related_items,
+    dated_related_items
+);
 criterion_main!(benches);
