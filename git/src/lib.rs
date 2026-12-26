@@ -27,5 +27,7 @@ moonlit_plugin! {
 /// What `benches/` calls. The modules stay private; only this feature opens them.
 #[cfg(feature = "bench")]
 pub mod bench {
+    pub use crate::latest_tag::LatestTag;
+    pub use crate::shared::GitShared;
     pub use crate::tag::Tag;
 }

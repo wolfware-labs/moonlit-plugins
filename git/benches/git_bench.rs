@@ -4,7 +4,7 @@
 use std::hint::black_box;
 
 use criterion::{criterion_group, criterion_main, Criterion};
-use git::bench::Tag;
+use git::bench::{GitShared, LatestTag, Tag};
 use moonlit_pdk::bindings::MiddlewareResult as WitResult;
 use moonlit_pdk::prelude::*;
 use moonlit_pdk::process::{OutputChunk, ProcessCommand, StdioStream};
@@ -17,7 +17,7 @@ struct Call {
     lines: &'static [(StdioStream, &'static str)],
 }
 
-/// One run of `tag` and what the step must make of it.
+/// One run of a step and what it must make of it.
 struct Case {
     /// The benchmark's id, `operation/case`.
     name: &'static str,
@@ -25,6 +25,9 @@ struct Case {
     calls: &'static [Call],
     /// The step's error message; `None` when it succeeds.
     error: Option<&'static str>,
+    warnings: &'static [&'static str],
+    /// The published keys in alphabetical order, each with its JSON text.
+    output: &'static [(&'static str, &'static str)],
 }
 
 const IN_REPOSITORY: Call = Call {
@@ -60,7 +63,7 @@ const SIGNING_ON: Call = Call {
     lines: &[(StdioStream::Stdout, "true")],
 };
 
-const CASES: &[Case] = &[
+const TAG_CASES: &[Case] = &[
     Case {
         name: "tag/lightweight",
         config: r#"{"tagName":"v1.2.0"}"#,
@@ -75,6 +78,8 @@ const CASES: &[Case] = &[
             },
         ],
         error: None,
+        warnings: &[],
+        output: &[],
     },
     Case {
         name: "tag/signed",
@@ -98,6 +103,8 @@ const CASES: &[Case] = &[
             },
         ],
         error: None,
+        warnings: &[],
+        output: &[],
     },
     Case {
         name: "tag/failed",
@@ -126,11 +133,70 @@ const CASES: &[Case] = &[
             "Git command failed with exit code 128: error: gpg failed to sign the data\n\
              error: unable to sign the tag",
         ),
+        warnings: &[],
+        output: &[],
     },
 ];
 
-/// Runs `tag` once. Returns the result and the host, which holds what the step ran.
-fn tag_step(config: &str, calls: &[Call]) -> (MiddlewareResult<NoOutput>, MockHost) {
+const LIST_TAGS: &[&str] = &[
+    "for-each-ref",
+    "--sort=-creatordate",
+    "--format=%(refname:short) %(objectname) %(*objectname)",
+    "refs/tags",
+];
+
+const LATEST_TAG_CASES: &[Case] = &[
+    Case {
+        name: "latest_tag/found",
+        config: r#"{"prefix":"v"}"#,
+        calls: &[
+            IN_REPOSITORY,
+            Call {
+                args: LIST_TAGS,
+                exit_code: 0,
+                lines: &[
+                    (
+                        StdioStream::Stdout,
+                        "nightly 1111111111111111111111111111111111111111 ",
+                    ),
+                    (
+                        StdioStream::Stdout,
+                        "v1.2.0 2222222222222222222222222222222222222222 3333333333333333333333333333333333333333",
+                    ),
+                ],
+            },
+        ],
+        error: None,
+        warnings: &[],
+        output: &[
+            ("commitSha", r#""3333333333333333333333333333333333333333""#),
+            ("fullName", r#""v1.2.0""#),
+            ("name", r#""1.2.0""#),
+        ],
+    },
+    Case {
+        name: "latest_tag/none",
+        config: r#"{"prefix":"v"}"#,
+        calls: &[
+            IN_REPOSITORY,
+            Call {
+                args: LIST_TAGS,
+                exit_code: 0,
+                lines: &[(
+                    StdioStream::Stdout,
+                    "nightly 1111111111111111111111111111111111111111 ",
+                )],
+            },
+        ],
+        error: None,
+        warnings: &["No matching tags found."],
+        output: &[("commitSha", r#""""#), ("fullName", r#""""#), ("name", r#""""#)],
+    },
+];
+
+/// Runs one step. Returns the result as the host gets it, and the host, which holds what the
+/// step ran.
+fn step<M: Middleware>(middleware: &M, config: &str, calls: &[Call]) -> (WitResult, MockHost) {
     let mut host = MockHost::new();
     for call in calls {
         let output = call
@@ -143,16 +209,17 @@ fn tag_step(config: &str, calls: &[Call]) -> (MiddlewareResult<NoOutput>, MockHo
             .collect();
         host = host.with_process_result(call.exit_code, output);
     }
-    let ctx = Context::new(&host, "/repo".into(), "tag".into());
+    let shared = GitShared::default();
+    let ctx = Context::new(&host, "/repo".into(), M::NAME.into()).with_state(&shared);
     let input = from_json_value(config).expect("valid input");
-    let result = run(&Tag, &ctx, input);
+    let result = run(middleware, &ctx, input).into_wit();
     (result, host)
 }
 
 /// Runs `case` once, untimed, and compares every field of the result and of each command.
-fn check(case: &Case) {
+fn check<M: Middleware>(middleware: &M, case: &Case) {
     let name = case.name;
-    let (result, host) = tag_step(case.config, case.calls);
+    let (result, host) = step(middleware, case.config, case.calls);
 
     // No `..` below: a field added to either type does not compile until it is checked here.
     let WitResult {
@@ -160,11 +227,16 @@ fn check(case: &Case) {
         error_message,
         warnings,
         output,
-    } = result.into_wit();
+    } = result;
     assert_eq!(successful, case.error.is_none(), "{name}");
     assert_eq!(error_message.as_deref(), case.error, "{name}");
-    assert!(warnings.is_empty(), "{name}: {warnings:?}");
-    assert!(output.is_empty(), "{name}: {output:?}");
+    assert_eq!(warnings, case.warnings, "{name}");
+    let mut output: Vec<_> = output
+        .iter()
+        .map(|(key, json)| (key.as_str(), json.as_str()))
+        .collect();
+    output.sort_unstable();
+    assert_eq!(output, case.output, "{name}");
 
     let commands = host.recorded_commands();
     assert_eq!(commands.len(), case.calls.len(), "{name}");
@@ -185,15 +257,23 @@ fn check(case: &Case) {
     assert!(host.logs().is_empty(), "{name}: {:?}", host.logs());
 }
 
-fn tag(c: &mut Criterion) {
-    for case in CASES {
-        check(case);
+fn bench_cases<M: Middleware>(c: &mut Criterion, middleware: &M, cases: &[Case]) {
+    for case in cases {
+        check(middleware, case);
 
         c.bench_function(case.name, |b| {
-            b.iter(|| tag_step(black_box(case.config), black_box(case.calls)))
+            b.iter(|| step(middleware, black_box(case.config), black_box(case.calls)))
         });
     }
 }
 
-criterion_group!(benches, tag);
+fn tag(c: &mut Criterion) {
+    bench_cases(c, &Tag, TAG_CASES);
+}
+
+fn latest_tag(c: &mut Criterion) {
+    bench_cases(c, &LatestTag, LATEST_TAG_CASES);
+}
+
+criterion_group!(benches, tag, latest_tag);
 criterion_main!(benches);
