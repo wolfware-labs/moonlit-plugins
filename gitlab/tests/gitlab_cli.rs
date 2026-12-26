@@ -54,3 +54,38 @@ fn moonlit_run_drives_gitlab_write_variables() {
     let written = fs::read_to_string(dir.path().join("moonlit.env")).unwrap();
     assert!(written.contains("version=1.2.3\n"), "got: {written}");
 }
+
+#[test]
+fn moonlit_run_escapes_a_refused_key() {
+    let dir = tempdir().unwrap();
+    let yaml = format!(
+        "name: demo\n\
+         plugins:\n\
+         \x20 - name: gitlab\n\
+         \x20   url: {url}\n\
+         \x20   config:\n\
+         \x20     token: dummy\n\
+         \x20   permissions:\n\
+         \x20     filesystem: read-write\n\
+         stages:\n\
+         \x20 release:\n\
+         \x20   - name: vars\n\
+         \x20     run: gitlab.write-variables\n\
+         \x20     config:\n\
+         \x20       output:\n\
+         \x20         \"bad\\nkey\": x\n",
+        url = gitlab_wasm_url()
+    );
+    fs::write(dir.path().join("release.yml"), &yaml).unwrap();
+
+    moonlit()
+        .args(["run", "--output", "plain", "-w"])
+        .arg(dir.path())
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains(
+            "Invalid variable name 'bad\\nkey'",
+        ));
+
+    assert!(!dir.path().join("moonlit.env").exists());
+}
