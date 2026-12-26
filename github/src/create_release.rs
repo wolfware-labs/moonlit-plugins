@@ -440,6 +440,75 @@ mod tests {
     }
 
     #[test]
+    fn one_item_over_the_limit_is_skipped_with_a_warning() {
+        let sent = annotated(101, 0, None);
+        assert_eq!(sent.paths.len(), 100);
+        assert_eq!(
+            sent.warnings,
+            ["Skipped 1 of 101 related pull requests and issues: \
+              create-release comments on and labels at most 100."]
+        );
+    }
+
+    #[test]
+    fn a_refused_comment_or_label_is_logged_and_the_step_goes_on() {
+        let host = MockHost::new()
+            .with_process_result(0, vec![origin()]) // resolve_context
+            .with_http_response(201, br#"{"name":"1.0.0","html_url":"u"}"#) // release
+            .with_http_response(422, b"locked") // comment on #7
+            .with_http_response(404, b"gone") // label #7
+            .with_http_response(201, b"{}") // comment on #9
+            .with_http_response(201, b"{}"); // label #9
+        let sh = GithubShared::default();
+        let pc = GithubPluginConfig { token: "t".into() };
+        let ctx = base(&host, &sh, &pc);
+        let cfg = CreateReleaseInput {
+            name: "1.0.0".into(),
+            tag: "v1.0.0".into(),
+            body: Some("notes".into()),
+            label: Some("released".into()),
+            pull_requests: vec![ItemRef { number: 7 }],
+            issues: vec![ItemRef { number: 9 }],
+            ..Default::default()
+        };
+        let w = run(&CreateRelease, &ctx, cfg).into_wit();
+        assert!(w.successful, "{:?}", w.error_message);
+        assert!(w.warnings.is_empty());
+        assert_eq!(
+            host.logs(),
+            [
+                (
+                    LogLevel::Warn,
+                    "Failed to comment on #7: GitHub API request failed (HTTP 422): locked"
+                        .to_string()
+                ),
+                (
+                    LogLevel::Warn,
+                    "Failed to label #7: GitHub API request failed (HTTP 404): gone".to_string()
+                ),
+            ]
+        );
+        let requests = host.recorded_requests();
+        let paths: Vec<_> = requests
+            .iter()
+            .map(|r| r.path_with_query.as_str())
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                "/repos/o/r/releases",
+                "/repos/o/r/issues/7/comments",
+                "/repos/o/r/issues/7/labels",
+                "/repos/o/r/issues/9/comments",
+                "/repos/o/r/issues/9/labels",
+            ]
+        );
+        let labels: serde_json::Value =
+            serde_json::from_slice(requests[4].body.as_deref().unwrap()).unwrap();
+        assert_eq!(labels, json!({ "labels": ["released"] }));
+    }
+
+    #[test]
     fn target_commitish_is_sent_only_when_set() {
         for (target, expected) in [(Some("abc123"), Some("abc123")), (None, None)] {
             let host = MockHost::new()
