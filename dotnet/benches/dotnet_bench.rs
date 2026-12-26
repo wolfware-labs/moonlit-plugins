@@ -18,7 +18,9 @@ const PACKAGE: &str = "App.1.0.0.nupkg";
 struct Case {
     /// The benchmark's id, `operation/case`.
     name: &'static str,
+    /// The arguments the step must pass to `dotnet`.
     args: &'static [&'static str],
+    /// The variables the step must set on `dotnet`.
     env: &'static [(&'static str, &'static str)],
     /// The exit code the scripted `dotnet` returns.
     exit_code: i32,
