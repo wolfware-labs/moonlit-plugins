@@ -1,8 +1,7 @@
 #![cfg(feature = "cli-e2e")]
 
-//! Black-box: `moonlit run` drives the dotnet plugin via a file:// ref. No test needs a
-//! .NET SDK: `build` fails on a missing project before any `dotnet` spawn, and `push`
-//! runs a stand-in `dotnet` that records its arguments and the key variable.
+//! `moonlit run` drives the dotnet plugin via a file:// ref. On Unix a stand-in
+//! `dotnet` records the build and push commands. No test needs a .NET SDK.
 
 use std::fs;
 
@@ -55,20 +54,16 @@ fn moonlit_run_dotnet_build_missing_project_fails() {
 }
 
 #[cfg(unix)]
-#[test]
-fn moonlit_run_dotnet_push_keeps_the_key_off_the_argv() {
-    let dir = tempdir().unwrap();
-    fs::write(dir.path().join("App.1.0.0.nupkg"), "pkg").unwrap();
-
+fn stand_in_dotnet(dir: &std::path::Path) -> std::ffi::OsString {
     // `install` copies the script, so this process never holds the executable open for
     // writing: a fork in a parallel test would then make it fail with "text file busy".
-    let script = dir.path().join("fake-dotnet");
+    let script = dir.join("fake-dotnet");
     fs::write(
         &script,
         "#!/bin/sh\nprintf '%s\\n' \"$@\" > argv\nprintf '%s' \"$NUGET_API_KEY\" > key\n",
     )
     .unwrap();
-    let bin = dir.path().join("bin");
+    let bin = dir.join("bin");
     fs::create_dir(&bin).unwrap();
     Command::new("install")
         .args(["-m", "755"])
@@ -78,6 +73,53 @@ fn moonlit_run_dotnet_push_keeps_the_key_off_the_argv() {
         .success();
     let mut search = vec![bin];
     search.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+    std::env::join_paths(search).unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn moonlit_run_dotnet_build_accepts_a_full_version() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("App.csproj"), "<Project/>").unwrap();
+    let yaml = format!(
+        "name: demo\n\
+         plugins:\n\
+         \x20 - name: dotnet\n\
+         \x20   url: {url}\n\
+         \x20   permissions:\n\
+         \x20     exec: [dotnet]\n\
+         \x20     filesystem: read-write\n\
+         stages:\n\
+         \x20 release:\n\
+         \x20   - name: build\n\
+         \x20     run: dotnet.build\n\
+         \x20     config:\n\
+         \x20       project: App.csproj\n\
+         \x20       version: 1.0.0+sha-abc1234\n",
+        url = wasm_url()
+    );
+    fs::write(dir.path().join("release.yml"), &yaml).unwrap();
+
+    moonlit()
+        .args(["run", "--output", "plain", "-w"])
+        .arg(dir.path())
+        .env("PATH", stand_in_dotnet(dir.path()))
+        .env_remove("NUGET_API_KEY")
+        .assert()
+        .success();
+
+    let argv = fs::read_to_string(dir.path().join("argv")).unwrap();
+    assert!(argv.lines().any(|line| line == "-p:AssemblyVersion=1.0.0"));
+    assert!(argv
+        .lines()
+        .any(|line| line == "-p:InformationalVersion=1.0.0+sha-abc1234"));
+}
+
+#[cfg(unix)]
+#[test]
+fn moonlit_run_dotnet_push_keeps_the_key_off_the_argv() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("App.1.0.0.nupkg"), "pkg").unwrap();
 
     let yaml = format!(
         "name: demo\n\
@@ -103,7 +145,7 @@ fn moonlit_run_dotnet_push_keeps_the_key_off_the_argv() {
     moonlit()
         .args(["run", "--output", "plain", "-w"])
         .arg(dir.path())
-        .env("PATH", std::env::join_paths(search).unwrap())
+        .env("PATH", stand_in_dotnet(dir.path()))
         .env_remove("NUGET_API_KEY")
         .assert()
         .success();
