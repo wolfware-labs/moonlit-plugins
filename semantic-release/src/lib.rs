@@ -29,3 +29,12 @@ moonlit_plugin! {
     state: SrShared,
     middlewares: [Analyze, CalculateVersion, GenerateChangelog],
 }
+
+/// What `benches/` calls. The modules stay private; only this feature opens them.
+#[cfg(feature = "bench")]
+pub mod bench {
+    pub use crate::analyze::Analyze;
+    pub use crate::calculate_version::CalculateVersion;
+    pub use crate::generate_changelog::GenerateChangelog;
+    pub use crate::models::SrShared;
+}

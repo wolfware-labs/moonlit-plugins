@@ -49,6 +49,10 @@ impl Middleware for LatestTag {
     type Output = LatestTagOutput;
 
     fn execute(&self, ctx: &Context, cfg: Self::Input) -> MiddlewareResult<Self::Output> {
+        // Cleared first, so that a step that fails or finds no tag leaves no earlier one behind.
+        let latest_tag_sha = &ctx.state::<GitShared>().latest_tag_sha;
+        latest_tag_sha.set(None);
+
         if let Err(f) = ensure_repo(ctx) {
             return f;
         }
@@ -100,9 +104,7 @@ impl Middleware for LatestTag {
             let name = core.as_str().to_string();
             let full_name = refname.to_string();
 
-            ctx.state::<GitShared>()
-                .latest_tag_sha
-                .set(Some(commit_sha.clone()));
+            latest_tag_sha.set(Some(commit_sha.clone()));
 
             return MiddlewareResult::ok(LatestTagOutput {
                 name: Some(name),
@@ -213,6 +215,46 @@ mod tests {
                 w.error_message,
                 Some(format!("Invalid tag pattern: {pattern}"))
             );
+        }
+    }
+
+    #[test]
+    fn a_step_that_finds_no_tag_clears_the_earlier_one() {
+        let in_repo = || MockHost::new().with_process_result(0, vec![out(".git")]);
+        let bad_pattern = LatestTagInput {
+            pattern: "[".to_string(),
+            ..Default::default()
+        };
+        let cases = [
+            (
+                "not a repository",
+                MockHost::new().with_process_result(128, vec![]),
+                LatestTagInput::default(),
+            ),
+            ("bad pattern", in_repo(), bad_pattern),
+            (
+                "failed listing",
+                in_repo().with_process_result(128, vec![]),
+                LatestTagInput::default(),
+            ),
+            (
+                "listing not started",
+                in_repo().with_process_error("spawn failed"),
+                LatestTagInput::default(),
+            ),
+            (
+                "no match",
+                in_repo().with_process_result(0, vec![out("nightly aaaa ")]),
+                LatestTagInput::default(),
+            ),
+        ];
+        for (case, host, cfg) in cases {
+            let shared = GitShared::default();
+            shared.latest_tag_sha.set(Some("earlier".to_string()));
+            let ctx = Context::new(&host, "/repo".into(), "s".into()).with_state(&shared);
+            let w = run(&LatestTag, &ctx, cfg).into_wit();
+            assert_eq!(w.successful, case == "no match", "{case}");
+            assert_eq!(shared.latest_tag_sha.get(), None, "{case}");
         }
     }
 
