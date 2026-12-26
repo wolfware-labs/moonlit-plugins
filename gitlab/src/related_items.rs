@@ -76,15 +76,13 @@ struct IssueOut {
     merge_request_iid: i64,
 }
 
-/// Output published by `related-items`. Each collection is omitted when empty.
-/// `mrs` and `prs` carry the same merge-request list (a compatibility alias).
+/// Output published by `related-items`. Every list is present, also when it is empty,
+/// so that a later step can read it. `mrs` and `prs` carry the same merge-request list
+/// (a compatibility alias).
 #[derive(Serialize, Default, schemars::JsonSchema)]
 pub struct RelatedItemsOutput {
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     mrs: Vec<MrOut>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     prs: Vec<MrOut>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     issues: Vec<IssueOut>,
 }
 
@@ -296,14 +294,23 @@ mod tests {
             .with_plugin_config(cfg)
     }
 
+    /// The output of a run that finds nothing: every list, empty.
+    fn empty_lists() -> std::collections::HashMap<String, String> {
+        ["mrs", "prs", "issues"]
+            .map(|list| (list.to_string(), "[]".to_string()))
+            .into()
+    }
+
     #[test]
     fn empty_commits_succeeds_without_http() {
         let host = MockHost::new();
         let sh = GitlabShared::default();
         let cfg = pc();
         let ctx = ctx_with(&host, &sh, &cfg);
-        let r = run(&RelatedItems, &ctx, RelatedItemsInput::default());
-        assert!(r.is_success());
+        let w = run(&RelatedItems, &ctx, RelatedItemsInput::default()).into_wit();
+        assert!(w.successful, "{:?}", w.error_message);
+        let output: std::collections::HashMap<_, _> = w.output.into_iter().collect();
+        assert_eq!(output, empty_lists());
         assert!(host.recorded_requests().is_empty());
     }
 
@@ -566,10 +573,7 @@ mod tests {
         let w = run(&RelatedItems, &ctx, config).into_wit();
         assert!(w.successful, "{:?}", w.error_message);
         let m: std::collections::HashMap<_, _> = w.output.into_iter().collect();
-        let mrs: Vec<Value> = m
-            .get("mrs")
-            .map(|mrs| serde_json::from_str(mrs).unwrap())
-            .unwrap_or_default();
+        let mrs: Vec<Value> = serde_json::from_str(&m["mrs"]).unwrap();
         let iids = mrs.iter().map(|mr| mr["iid"].as_i64().unwrap()).collect();
         let paths = host
             .recorded_requests()
@@ -577,6 +581,32 @@ mod tests {
             .map(|r| r.path_with_query)
             .collect();
         (iids, paths)
+    }
+
+    #[test]
+    fn a_merge_request_that_closes_no_issue_gives_an_empty_issue_list() {
+        let page = serde_json::to_vec(&[merge_request(7, "aaa")]).unwrap();
+        let host = MockHost::new()
+            .with_process_result(0, vec![origin()])
+            .with_http_response(200, &page)
+            .with_http_response(200, b"[]"); // merge_requests/7/closes_issues
+        let sh = GitlabShared::default();
+        let cfg = pc();
+        let ctx = ctx_with(&host, &sh, &cfg);
+        let config = RelatedItemsInput {
+            commits: vec![CommitRef {
+                sha: "aaa".into(),
+                date: None,
+            }],
+            include_merge_requests: true,
+            include_issues: true,
+        };
+        let w = run(&RelatedItems, &ctx, config).into_wit();
+        assert!(w.successful, "{:?}", w.error_message);
+        let m: std::collections::HashMap<_, _> = w.output.into_iter().collect();
+        let mrs: Value = serde_json::from_str(&m["mrs"]).unwrap();
+        assert_eq!(mrs[0]["iid"], 7);
+        assert_eq!(m.get("issues").map(String::as_str), Some("[]"));
     }
 
     #[test]
@@ -756,7 +786,8 @@ mod tests {
         };
         let w = run(&RelatedItems, &ctx, config).into_wit();
         assert!(w.successful, "{:?}", w.error_message);
-        assert!(w.output.is_empty());
+        let output: std::collections::HashMap<_, _> = w.output.into_iter().collect();
+        assert_eq!(output, empty_lists());
         assert!(host.recorded_requests().is_empty());
     }
 

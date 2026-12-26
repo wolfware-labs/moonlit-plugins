@@ -1,6 +1,6 @@
 #![cfg(feature = "cli-e2e")]
 
-//! Black-box: run `gitlab write-variables` through `moonlit run` via a file:// ref.
+//! Black-box: run the gitlab plugin through `moonlit run` via a file:// ref.
 
 use std::fs;
 
@@ -88,4 +88,41 @@ fn moonlit_run_escapes_a_refused_key() {
         ));
 
     assert!(!dir.path().join("moonlit.env").exists());
+}
+
+/// The step finds nothing here, and `create-release` must be able to read its lists. It then
+/// stops at the missing name, before any request.
+#[test]
+fn moonlit_run_hands_empty_related_items_to_create_release() {
+    let dir = tempdir().unwrap();
+    let yaml = format!(
+        "name: demo\n\
+         plugins:\n\
+         \x20 - name: gitlab\n\
+         \x20   url: {url}\n\
+         \x20   config:\n\
+         \x20     token: dummy\n\
+         stages:\n\
+         \x20 release:\n\
+         \x20   - name: related\n\
+         \x20     run: gitlab.related-items\n\
+         \x20     config:\n\
+         \x20       commits: []\n\
+         \x20   - name: publish\n\
+         \x20     run: gitlab.create-release\n\
+         \x20     config:\n\
+         \x20       tag: v1.0.0\n\
+         \x20       body: notes\n\
+         \x20       mergeRequests: $(output:related:mrs)\n\
+         \x20       issues: $(output:related:issues)\n",
+        url = gitlab_wasm_url()
+    );
+    fs::write(dir.path().join("release.yml"), yaml).unwrap();
+
+    moonlit()
+        .args(["run", "--output", "plain", "-w"])
+        .arg(dir.path())
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("Release name is required."));
 }
