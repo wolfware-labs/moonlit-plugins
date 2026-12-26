@@ -347,6 +347,8 @@ mod tests {
             host.recorded_requests()[0].path_with_query,
             "/api/v4/projects/o%2Fr/merge_requests?state=merged&per_page=100"
         );
+        // includeIssues is false
+        assert_eq!(m["issues"], "[]");
     }
 
     #[test]
