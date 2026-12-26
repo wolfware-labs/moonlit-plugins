@@ -391,12 +391,13 @@ mod tests {
     #[test]
     fn keeps_prs_matching_merge_commit_sha_and_emits_alias() {
         let pulls = br#"[
-            {"number":7,"title":"a","body":"","state":"closed","created_at":"2026-02-01T00:00:00Z","updated_at":"x","merged_at":"y","merge_commit_sha":"aaa"},
+            {"number":7,"title":"a","body":"Fixes #42","state":"closed","created_at":"2026-02-01T00:00:00Z","updated_at":"x","merged_at":"y","merge_commit_sha":"aaa"},
             {"number":8,"title":"b","body":"","state":"closed","created_at":"2026-03-01T00:00:00Z","updated_at":"x","merged_at":"y","merge_commit_sha":"zzz"}
         ]"#;
         let host = MockHost::new()
             .with_process_result(0, vec![origin()]) // resolve_context git remote
-            .with_http_response(200, pulls); // pulls (single page)
+            .with_http_response(200, pulls) // pulls (single page)
+            .with_http_response(200, b"{}"); // issue 42, which the step must not request
         let shared = GithubShared::default();
         let pc = GithubPluginConfig { token: "t".into() };
         let ctx = ctx_with(&host, &shared, &pc);
@@ -417,6 +418,9 @@ mod tests {
         assert_eq!(prs[0]["mergeCommitSha"], "aaa");
         // alias identical
         assert_eq!(m["prs"], m["pullRequests"]);
+        // includeIssues is false
+        assert_eq!(m["issues"], "[]");
+        assert_eq!(host.recorded_requests().len(), 1);
     }
 
     #[test]
