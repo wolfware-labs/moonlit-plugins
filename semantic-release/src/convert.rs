@@ -13,10 +13,6 @@ pub fn convert_all(commits: &[Commit]) -> Vec<ConventionalCommit> {
     commits.iter().map(|c| convert_one(&re, c)).collect()
 }
 
-fn short_sha(sha: &str) -> String {
-    sha[..sha.len().min(7)].to_string()
-}
-
 fn first_line(message: &str) -> String {
     message
         .split('\n')
@@ -36,7 +32,7 @@ fn convert_one(re: &Regex, c: &Commit) -> ConventionalCommit {
     let first = first_line(&c.message);
     match re.captures(&first) {
         None => ConventionalCommit {
-            sha: short_sha(&c.sha),
+            sha: c.sha.clone(),
             summary: first,
             kind: "unknown".to_string(),
             scope: None,
@@ -50,7 +46,7 @@ fn convert_one(re: &Regex, c: &Commit) -> ConventionalCommit {
                 || contains_ci(&c.message, "BREAKING CHANGE:")
                 || contains_ci(&c.message, "BREAKING-CHANGE:");
             ConventionalCommit {
-                sha: short_sha(&c.sha),
+                sha: c.sha.clone(),
                 summary: caps
                     .name("body")
                     .map(|m| m.as_str().trim().to_string())
@@ -86,7 +82,6 @@ mod tests {
         assert_eq!(out[0].kind, "feat");
         assert_eq!(out[0].scope.as_deref(), Some("cli"));
         assert_eq!(out[0].summary, "add flag");
-        assert_eq!(out[0].sha, "abcdef1", "sha truncated to 7 chars");
         assert!(!out[0].is_breaking_change);
     }
 
@@ -129,8 +124,12 @@ mod tests {
     }
 
     #[test]
-    fn short_sha_guard_does_not_panic_on_tiny_sha() {
-        let out = convert_all(&[c("ab", "chore: x")]);
-        assert_eq!(out[0].sha, "ab");
+    fn the_commit_sha_is_kept_whole() {
+        let full = "0123456789abcdef0123456789abcdef01234567";
+        for sha in [full, "ab"] {
+            let out = convert_all(&[c(sha, "feat: parsed"), c(sha, "not parsed")]);
+            assert_eq!(out[0].sha, sha);
+            assert_eq!(out[1].sha, sha);
+        }
     }
 }

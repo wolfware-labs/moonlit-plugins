@@ -45,6 +45,22 @@ pub struct ConventionalCommit {
     pub date: String,
 }
 
+/// Checks that every commit `sha` is hexadecimal. An empty one passes, because the
+/// step inputs let `sha` be left out. The error is a complete message that names the
+/// first bad value, escaped since it does not come from the step's own configuration.
+pub fn check_shas(commits: &[ConventionalCommit]) -> Result<(), String> {
+    let bad = commits
+        .iter()
+        .find(|c| !c.sha.chars().all(|ch| ch.is_ascii_hexdigit()));
+    match bad {
+        None => Ok(()),
+        Some(c) => Err(format!(
+            "Invalid commit sha '{}': expected only hexadecimal digits",
+            c.sha.escape_debug()
+        )),
+    }
+}
+
 /// Version bump magnitude. Declaration order == `Ord` order (None < Patch < Minor
 /// < Major), which the algorithm relies on for "highest bump wins" and
 /// "bump <= current-version-level".
@@ -134,7 +150,8 @@ impl ChangelogRule {
 }
 
 /// Plugin-wide shared state — one instance per pipeline run. `analyze` writes the
-/// parsed commits; `calculate-version` / `generate-changelog` read them back.
+/// parsed commits, or none when it fails; `calculate-version` / `generate-changelog`
+/// read them back.
 #[derive(Default)]
 pub struct SrShared {
     pub commits: Shared<Vec<ConventionalCommit>>,

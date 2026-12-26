@@ -96,6 +96,14 @@ stages:
 - Custom `ChangelogRule` entries must specify `icon`, `section`, and `summary`
   explicitly — there are no silent per-property defaults; a rule missing one
   of these fails to deserialize instead of falling back to a default value.
-- Malformed config values (e.g. an invalid semver in a prerelease mapping, or
-  a non-ASCII sha) surface as a run failure rather than being silently
-  coerced or skipped.
+- `calculate-version` fails, and names the value, when a label in
+  `prereleaseMappings` is not a valid semver prerelease (every label is
+  checked, not only the current branch's), or when it produces a version and
+  `sha-` plus the first seven characters of the newest commit's `sha` is not
+  valid semver build metadata.
+- `calculate-version` fails and names the base version if an increment
+  would exceed 18446744073709551615 for a major, minor or patch number,
+  or 9223372036854775807 for a numeric prerelease counter. A different
+  prerelease label or a higher version bump starts a new counter at 1.
+- `analyze` and `generate-changelog` fail, and name the value, when a
+  commit's `sha` is not hexadecimal. A commit with no `sha` is accepted.
