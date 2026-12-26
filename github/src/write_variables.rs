@@ -267,6 +267,9 @@ mod tests {
     fn key_that_is_not_a_plain_name_is_refused() {
         for (key, shown) in [
             ("", ""),
+            ("it's", "it\\'s"),
+            ("a\"b", "a\\\"b"),
+            ("a\\b", "a\\\\b"),
             ("bad\nPATH", "bad\\nPATH"),
             ("trailing\n", "trailing\\n"),
             ("bad\rPATH", "bad\\rPATH"),

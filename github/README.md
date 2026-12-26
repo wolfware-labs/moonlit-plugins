@@ -81,6 +81,10 @@ Creates a GitHub Release, then comments on and labels related PRs/issues.
 | `pullRequests` | `{number}`[] | Pull requests to comment on and label. |
 | `issues` | `{number}`[] | Issues to comment on and label. |
 
+One run comments on and labels at most 100 items, `pullRequests` first and then `issues`. The step warns
+about the rest, and the release is published either way. A comment or label that GitHub refuses is logged and
+does not fail the step.
+
 Output: `name`, `url`.
 
 ## `commit-files`
