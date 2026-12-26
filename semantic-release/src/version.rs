@@ -114,15 +114,22 @@ fn next_iteration(counter: &str) -> Option<i64> {
     }
 }
 
-/// The prerelease `<label>.<iteration>`. The error is a complete message that
-/// names the label.
-pub fn prerelease(label: &str, iteration: i64) -> Result<Prerelease, String> {
-    Prerelease::new(&format!("{label}.{iteration}"))
-        .map_err(|e| format!("Invalid prerelease label '{label}': {e}"))
+/// Checks that a non-empty `label` can start a prerelease `<label>.<iteration>`. The
+/// error is a complete message that names it.
+pub fn check_label(label: &str) -> Result<(), String> {
+    match Prerelease::new(label) {
+        Ok(_) => Ok(()),
+        Err(e) => Err(invalid_label(label, e)),
+    }
+}
+
+fn invalid_label(label: &str, e: semver::Error) -> String {
+    format!("Invalid prerelease label '{label}': {e}")
 }
 
 pub fn with_prerelease(mut v: Version, label: &str, iteration: i64) -> Result<Version, String> {
-    v.pre = prerelease(label, iteration)?;
+    v.pre =
+        Prerelease::new(&format!("{label}.{iteration}")).map_err(|e| invalid_label(label, e))?;
     Ok(v)
 }
 

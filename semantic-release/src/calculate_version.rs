@@ -9,7 +9,7 @@ use semver::Version;
 
 use crate::models::{ConventionalCommit, SrShared};
 use crate::version::{
-    calculate_next, prerelease, with_metadata, with_prerelease, without_metadata, AnalyzerConfig,
+    calculate_next, check_label, with_metadata, with_prerelease, without_metadata, AnalyzerConfig,
 };
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -112,7 +112,7 @@ fn next_version(
         .values()
         .filter_map(|v| non_empty(v))
     {
-        prerelease(&label, 1)?;
+        check_label(label)?;
     }
     let suffix = resolve_suffix(&cfg.prerelease_mappings, &cfg.branch);
 
@@ -120,20 +120,15 @@ fn next_version(
         None => {
             let initial = Version::parse(&cfg.initial_version)
                 .map_err(|e| format!("Invalid initialVersion '{}': {e}", cfg.initial_version))?;
-            Some(match suffix.as_deref() {
+            Some(match suffix {
                 Some(label) => with_prerelease(initial, label, 1)?,
                 None => initial,
             })
         }
         Some(raw) => {
             let base =
-                Version::parse(&raw).map_err(|e| format!("Invalid baseVersion '{raw}': {e}"))?;
-            calculate_next(
-                &base,
-                commits,
-                suffix.as_deref(),
-                &cfg.conventional_commit_rules,
-            )?
+                Version::parse(raw).map_err(|e| format!("Invalid baseVersion '{raw}': {e}"))?;
+            calculate_next(&base, commits, suffix, &cfg.conventional_commit_rules)?
         }
     };
     next.map(|v| with_metadata(v, &newest_sha_metadata(commits)))
@@ -148,13 +143,12 @@ fn newest_sha_metadata(commits: &[ConventionalCommit]) -> String {
         .iter()
         .max_by_key(|c| chrono::DateTime::parse_from_rfc3339(&c.date).ok())
         .expect("commits is non-empty");
-    let sha: String = newest.sha.chars().take(7).collect();
-    format!("sha-{sha}")
+    format!("sha-{:.7}", newest.sha)
 }
 
 /// Exact key wins (empty value -> stable/None); otherwise the alphabetically-first
 /// glob (BTreeMap iterates in sorted order) that matches `branch`.
-fn resolve_suffix(map: &BTreeMap<String, String>, branch: &str) -> Option<String> {
+fn resolve_suffix<'a>(map: &'a BTreeMap<String, String>, branch: &str) -> Option<&'a str> {
     if let Some(v) = map.get(branch) {
         return non_empty(v);
     }
@@ -168,12 +162,8 @@ fn resolve_suffix(map: &BTreeMap<String, String>, branch: &str) -> Option<String
     None
 }
 
-fn non_empty(v: &str) -> Option<String> {
-    if v.trim().is_empty() {
-        None
-    } else {
-        Some(v.to_string())
-    }
+fn non_empty(v: &str) -> Option<&str> {
+    (!v.trim().is_empty()).then_some(v)
 }
 
 #[cfg(test)]
@@ -392,6 +382,11 @@ mod tests {
         for (label, reason) in [
             ("beta_1", "unexpected character in pre-release identifier"),
             ("01", "invalid leading zero in pre-release identifier"),
+            (
+                "beta.",
+                "empty identifier segment in pre-release identifier",
+            ),
+            ("beta+x", "unexpected character in pre-release identifier"),
         ] {
             for base in ["", "1.2.3"] {
                 let c = cfg(serde_json::json!({
