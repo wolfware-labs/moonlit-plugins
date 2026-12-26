@@ -28,6 +28,7 @@ moonlit_plugin! {
 /// What `benches/` calls. The modules stay private; only this feature opens them.
 #[cfg(feature = "bench")]
 pub mod bench {
+    pub use crate::build::Build;
     pub use crate::config::DotnetConfig;
     pub use crate::push::Push;
 }

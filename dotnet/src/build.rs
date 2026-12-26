@@ -140,6 +140,32 @@ mod tests {
     }
 
     #[test]
+    fn build_metadata_stays_out_of_the_assembly_and_file_versions() {
+        let d = proj_dir();
+        let host = MockHost::new().with_process_result(0, vec![]);
+        let ctx = Context::new(&host, d.path().to_str().unwrap().into(), "build".into());
+        let cfg = BuildInput {
+            project: "app.csproj".into(),
+            version: Some("1.0.0+sha-abc1234".into()),
+            ..Default::default()
+        };
+        assert!(run(&Build, &ctx, cfg).is_success());
+        let cmds = host.recorded_commands();
+        assert_eq!(
+            cmds[0].args,
+            [
+                "build",
+                "app.csproj",
+                "-p:AssemblyVersion=1.0.0",
+                "-p:FileVersion=1.0.0",
+                "-p:InformationalVersion=1.0.0+sha-abc1234",
+                "--configuration",
+                "Release",
+            ]
+        );
+    }
+
+    #[test]
     fn missing_project_fails() {
         let d = tempfile::tempdir().unwrap();
         let host = MockHost::new();

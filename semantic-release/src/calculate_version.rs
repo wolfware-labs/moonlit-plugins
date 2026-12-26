@@ -9,7 +9,7 @@ use semver::Version;
 
 use crate::models::{ConventionalCommit, SrShared};
 use crate::version::{
-    calculate_next, with_metadata, with_prerelease, without_metadata, AnalyzerConfig,
+    calculate_next, check_label, with_metadata, with_prerelease, without_metadata, AnalyzerConfig,
 };
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -74,42 +74,9 @@ impl Middleware for CalculateVersion {
             return MiddlewareResult::failure("No commits provided for version calculation.");
         }
 
-        let metadata = newest_sha_metadata(&commits);
-        let suffix = resolve_suffix(&cfg.prerelease_mappings, &cfg.branch);
-
-        let next: Option<Version> = if cfg
-            .base_version
-            .as_deref()
-            .is_none_or(|b| b.trim().is_empty())
-        {
-            let mut v = match Version::parse(&cfg.initial_version) {
-                Ok(v) => v,
-                Err(e) => {
-                    return MiddlewareResult::failure(format!(
-                        "Invalid initialVersion '{}': {e}",
-                        cfg.initial_version
-                    ))
-                }
-            };
-            if let Some(sfx) = suffix.as_deref() {
-                v = with_prerelease(v, sfx, 1);
-            }
-            Some(with_metadata(v, &metadata))
-        } else {
-            let raw = cfg.base_version.as_deref().unwrap();
-            let base = match Version::parse(raw) {
-                Ok(v) => v,
-                Err(e) => {
-                    return MiddlewareResult::failure(format!("Invalid baseVersion '{raw}': {e}"))
-                }
-            };
-            calculate_next(
-                &base,
-                &commits,
-                suffix.as_deref(),
-                &cfg.conventional_commit_rules,
-            )
-            .map(|v| with_metadata(v, &metadata))
+        let next = match next_version(&cfg, &commits) {
+            Ok(next) => next,
+            Err(e) => return MiddlewareResult::failure(e),
         };
 
         match next {
@@ -132,6 +99,42 @@ impl Middleware for CalculateVersion {
     }
 }
 
+/// The next version with its build metadata, or `None` when the commits imply no
+/// bump. An error is the step's failure message. Every label in the mappings is
+/// checked, not only the branch's own, so a bad one fails before its first
+/// prerelease. `commits` is guaranteed non-empty.
+fn next_version(
+    cfg: &CalculateVersionInput,
+    commits: &[ConventionalCommit],
+) -> Result<Option<Version>, String> {
+    for label in cfg
+        .prerelease_mappings
+        .values()
+        .filter_map(|v| non_empty(v))
+    {
+        check_label(label)?;
+    }
+    let suffix = resolve_suffix(&cfg.prerelease_mappings, &cfg.branch);
+
+    let next = match cfg.base_version.as_deref().and_then(non_empty) {
+        None => {
+            let initial = Version::parse(&cfg.initial_version)
+                .map_err(|e| format!("Invalid initialVersion '{}': {e}", cfg.initial_version))?;
+            Some(match suffix {
+                Some(label) => with_prerelease(initial, label, 1)?,
+                None => initial,
+            })
+        }
+        Some(raw) => {
+            let base =
+                Version::parse(raw).map_err(|e| format!("Invalid baseVersion '{raw}': {e}"))?;
+            calculate_next(&base, commits, suffix, &cfg.conventional_commit_rules)?
+        }
+    };
+    next.map(|v| with_metadata(v, &newest_sha_metadata(commits)))
+        .transpose()
+}
+
 /// `sha-<7 chars of the newest-by-date commit>`. Unparseable dates sort earliest
 /// (they never win a tie over a parseable newer commit); ties resolve to the last
 /// in input order (`max_by_key` semantics). `commits` is guaranteed non-empty.
@@ -140,13 +143,12 @@ fn newest_sha_metadata(commits: &[ConventionalCommit]) -> String {
         .iter()
         .max_by_key(|c| chrono::DateTime::parse_from_rfc3339(&c.date).ok())
         .expect("commits is non-empty");
-    let sha = &newest.sha[..newest.sha.len().min(7)];
-    format!("sha-{sha}")
+    format!("sha-{:.7}", newest.sha)
 }
 
 /// Exact key wins (empty value -> stable/None); otherwise the alphabetically-first
 /// glob (BTreeMap iterates in sorted order) that matches `branch`.
-fn resolve_suffix(map: &BTreeMap<String, String>, branch: &str) -> Option<String> {
+fn resolve_suffix<'a>(map: &'a BTreeMap<String, String>, branch: &str) -> Option<&'a str> {
     if let Some(v) = map.get(branch) {
         return non_empty(v);
     }
@@ -160,12 +162,8 @@ fn resolve_suffix(map: &BTreeMap<String, String>, branch: &str) -> Option<String
     None
 }
 
-fn non_empty(v: &str) -> Option<String> {
-    if v.trim().is_empty() {
-        None
-    } else {
-        Some(v.to_string())
-    }
+fn non_empty(v: &str) -> Option<&str> {
+    (!v.trim().is_empty()).then_some(v)
 }
 
 #[cfg(test)]
@@ -325,5 +323,171 @@ mod tests {
         }));
         let out = outputs(ctx_run(&shared, c));
         assert_eq!(out["nextVersion"], "1.3.0-alpha.1");
+    }
+
+    fn failure_message(c: CalculateVersionInput) -> String {
+        let w = ctx_run(&SrShared::default(), c);
+        assert!(!w.successful, "the step must fail");
+        w.error_message.expect("a failure has a message")
+    }
+
+    #[test]
+    fn major_overflow_names_the_base_version() {
+        assert_bump_overflow(&format!("{}.2.3", u64::MAX), "major", "feat", true);
+    }
+
+    #[test]
+    fn minor_overflow_names_the_base_version() {
+        assert_bump_overflow(&format!("1.{}.3", u64::MAX), "minor", "feat", false);
+    }
+
+    #[test]
+    fn patch_overflow_names_the_base_version() {
+        assert_bump_overflow(&format!("1.2.{}", u64::MAX), "patch", "fix", false);
+    }
+
+    fn assert_bump_overflow(version: &str, part: &str, kind: &str, breaking: bool) {
+        for (suffix, label) in [("", ""), ("-beta.1", "alpha")] {
+            let base = format!("{version}{suffix}");
+            let mut change = commit("abc1234def", kind, "2026-01-01T00:00:00Z");
+            change["isBreakingChange"] = breaking.into();
+            let c = cfg(serde_json::json!({
+                "baseVersion": base, "branch": "develop",
+                "prereleaseMappings": { "develop": label },
+                "commits": [change]
+            }));
+            assert_eq!(
+                failure_message(c),
+                format!("Cannot increment {part} version in baseVersion '{base}'.")
+            );
+        }
+    }
+
+    #[test]
+    fn oversized_prerelease_counter_fails_the_step_and_names_the_base_version() {
+        let base = "1.2.0-beta.12345678901234567890";
+        let c = cfg(serde_json::json!({
+            "baseVersion": base, "branch": "develop",
+            "prereleaseMappings": { "develop": "beta" },
+            "commits": [commit("abc1234def", "feat", "2026-01-01T00:00:00Z")]
+        }));
+        assert_eq!(
+            failure_message(c),
+            format!("Cannot increment prerelease counter in baseVersion '{base}'.")
+        );
+    }
+
+    #[test]
+    fn invalid_prerelease_label_fails_and_is_named() {
+        for (label, reason) in [
+            ("beta_1", "unexpected character in pre-release identifier"),
+            ("01", "invalid leading zero in pre-release identifier"),
+            (
+                "beta.",
+                "empty identifier segment in pre-release identifier",
+            ),
+            ("beta+x", "unexpected character in pre-release identifier"),
+        ] {
+            for base in ["", "1.2.3"] {
+                let c = cfg(serde_json::json!({
+                    "baseVersion": base, "branch": "develop",
+                    "prereleaseMappings": { "develop": label },
+                    "commits": [commit("abc1234def", "feat", "2026-01-01T00:00:00Z")]
+                }));
+                assert_eq!(
+                    failure_message(c),
+                    format!("Invalid prerelease label '{label}': {reason}")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_prerelease_label_fails_on_every_branch() {
+        let c = cfg(serde_json::json!({
+            "baseVersion": "1.2.3", "branch": "main",
+            "prereleaseMappings": { "develop": "beta_1", "main": "" },
+            "commits": [commit("abc1234def", "chore", "2026-01-01T00:00:00Z")]
+        }));
+        assert_eq!(
+            failure_message(c),
+            "Invalid prerelease label 'beta_1': unexpected character in pre-release identifier"
+        );
+    }
+
+    #[test]
+    fn sha_outside_semver_metadata_fails_and_is_named() {
+        for base in ["", "1.2.3"] {
+            let c = cfg(serde_json::json!({
+                "baseVersion": base,
+                "commits": [commit("ééééabcdef", "feat", "2026-01-01T00:00:00Z")]
+            }));
+            assert_eq!(
+                failure_message(c),
+                "Invalid build metadata 'sha-ééééabc': unexpected character in build metadata"
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_initial_version_fails_and_is_named() {
+        let c = cfg(serde_json::json!({
+            "initialVersion": "x",
+            "commits": [commit("abc1234def", "feat", "2026-01-01T00:00:00Z")]
+        }));
+        assert_eq!(
+            failure_message(c),
+            "Invalid initialVersion 'x': unexpected character 'x' while parsing major version number"
+        );
+    }
+
+    #[test]
+    fn invalid_base_version_fails_and_is_named() {
+        let c = cfg(serde_json::json!({
+            "baseVersion": "x",
+            "commits": [commit("abc1234def", "feat", "2026-01-01T00:00:00Z")]
+        }));
+        assert_eq!(
+            failure_message(c),
+            "Invalid baseVersion 'x': unexpected character 'x' while parsing major version number"
+        );
+    }
+
+    #[test]
+    fn build_metadata_is_not_checked_when_no_version_results() {
+        let c = cfg(serde_json::json!({
+            "baseVersion": "1.2.3",
+            "commits": [commit("abc_123", "chore", "2026-01-01T00:00:00Z")]
+        }));
+        let w = ctx_run(&SrShared::default(), c);
+        assert!(w.successful, "failed: {:?}", w.error_message);
+        assert_eq!(outputs(w)["hasNewVersion"], serde_json::json!(false));
+    }
+
+    #[test]
+    fn first_invalid_label_in_key_order_is_reported_before_the_versions() {
+        let c = cfg(serde_json::json!({
+            "baseVersion": "x", "branch": "main",
+            "prereleaseMappings": { "b": "beta_2", "a": "beta_1" },
+            "commits": [commit("abc1234def", "feat", "2026-01-01T00:00:00Z")]
+        }));
+        assert_eq!(
+            failure_message(c),
+            "Invalid prerelease label 'beta_1': unexpected character in pre-release identifier"
+        );
+    }
+
+    #[test]
+    fn a_label_of_only_spaces_is_stable() {
+        let c = cfg(serde_json::json!({
+            "baseVersion": "1.2.3", "branch": "develop",
+            "prereleaseMappings": { "develop": "  " },
+            "commits": [commit("abc1234def", "feat", "2026-01-01T00:00:00Z")]
+        }));
+        let w = ctx_run(&SrShared::default(), c);
+        assert!(w.successful, "failed: {:?}", w.error_message);
+        let out = outputs(w);
+        assert_eq!(out["nextVersion"], "1.3.0");
+        assert_eq!(out["isPrerelease"], serde_json::json!(false));
     }
 }
