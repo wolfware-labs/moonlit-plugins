@@ -263,6 +263,36 @@ mod tests {
         );
     }
     #[test]
+    fn pack_keeps_build_metadata_only_in_the_informational_version() {
+        let d = proj_dir();
+        let host = MockHost::new().with_process_result(0, vec![]);
+        let ctx = Context::new(&host, d.path().to_str().unwrap().into(), "pack".into());
+        let cfg = PackInput {
+            project: "App.csproj".into(),
+            version: Some("1.0.0+sha-abc1234".into()),
+            ..Default::default()
+        };
+        let _ = run(&Pack, &ctx, cfg);
+        let cmds = host.recorded_commands();
+        assert_eq!(
+            cmds[0].args,
+            [
+                "pack",
+                "App.csproj",
+                "-p:AssemblyVersion=1.0.0",
+                "-p:FileVersion=1.0.0",
+                "-p:InformationalVersion=1.0.0+sha-abc1234",
+                "-p:PackageVersion=1.0.0",
+                "-p:Version=1.0.0",
+                "--output",
+                ".moonlit/dotnet/App",
+                "--configuration",
+                "Release",
+            ]
+        );
+    }
+
+    #[test]
     fn pack_no_build_and_no_restore_flags_appended() {
         let d = proj_dir();
         let host = MockHost::new().with_process_result(0, vec![]);

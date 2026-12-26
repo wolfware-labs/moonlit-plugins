@@ -1,5 +1,6 @@
-//! .NET version-string derivation shared by `build` and `pack`. Formulas match 1.x
-//! exactly: `override ?? version.split('-')[0]` etc., with a whitespace-blank guard.
+//! .NET version-string derivation shared by `build` and `pack`. Formulas match 1.x:
+//! `override ?? version.split('+')[0]` etc., with a whitespace-blank guard. One differs:
+//! see [`assembly_or_file_version`].
 
 /// First `-`-delimited segment (strip prerelease): `1.2.3-rc.1` -> `1.2.3`.
 fn strip_prerelease(v: &str) -> &str {
@@ -18,11 +19,16 @@ fn non_blank(s: String) -> Option<String> {
     }
 }
 
-/// AssemblyVersion / FileVersion: explicit override if present, else version minus
-/// prerelease. (`configuration.AssemblyVersion ?? configuration.Version?.Split('-')[0]`.)
+/// AssemblyVersion / FileVersion: explicit override if present, else version minus build
+/// metadata and prerelease. 1.x cut only at the first `-`, so `1.0.0+sha-abc1234` gave
+/// `1.0.0+sha`, which the compiler refuses (CS7034). Metadata goes first: it may hold a `-`.
 pub fn assembly_or_file_version(over: &Option<String>, version: &Option<String>) -> Option<String> {
     over.clone()
-        .or_else(|| version.as_ref().map(|v| strip_prerelease(v).to_string()))
+        .or_else(|| {
+            version
+                .as_ref()
+                .map(|v| strip_prerelease(strip_metadata(v)).to_string())
+        })
         .and_then(non_blank)
 }
 
@@ -52,6 +58,26 @@ mod tests {
             assembly_or_file_version(&None, &s("1.2.3-rc.1")),
             s("1.2.3")
         );
+    }
+
+    #[test]
+    fn assembly_strips_build_metadata_before_the_prerelease() {
+        for version in [
+            "1.2.3+sha-abc1234",
+            "1.2.3-rc.1+sha-abc1234",
+            "1.2.3+20261225",
+        ] {
+            assert_eq!(
+                assembly_or_file_version(&None, &s(version)),
+                s("1.2.3"),
+                "{version}"
+            );
+        }
+    }
+
+    #[test]
+    fn assembly_none_when_the_version_is_only_metadata() {
+        assert_eq!(assembly_or_file_version(&None, &s("+sha-abc1234")), None);
     }
 
     #[test]
