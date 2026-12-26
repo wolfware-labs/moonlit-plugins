@@ -4,7 +4,9 @@
 use std::hint::black_box;
 
 use criterion::{criterion_group, criterion_main, Criterion};
-use github::bench::{GithubPluginConfig, GithubShared, RelatedItems, WriteVariables};
+use github::bench::{
+    CreateRelease, GithubPluginConfig, GithubShared, RelatedItems, WriteVariables,
+};
 use moonlit_pdk::prelude::*;
 use moonlit_pdk::process::{OutputChunk, StdioStream};
 use moonlit_pdk::testing::{run, MockHost};
@@ -174,5 +176,99 @@ fn dated_related_items(c: &mut Criterion) {
     });
 }
 
-criterion_group!(benches, write_variables, related_items, dated_related_items);
+/// Runs the release step with a reply for the release and one per comment or label.
+fn create_release_step(
+    config: &str,
+    replies: usize,
+) -> (
+    MiddlewareResult<<CreateRelease as Middleware>::Output>,
+    MockHost,
+) {
+    let mut host = MockHost::new()
+        .with_process_result(
+            0,
+            vec![OutputChunk {
+                stream: StdioStream::Stdout,
+                text: "https://github.com/o/r.git".into(),
+            }],
+        )
+        .with_http_response(
+            201,
+            br#"{"name":"1.0.0","html_url":"https://github.com/o/r/releases/1"}"#,
+        );
+    for _ in 0..replies {
+        host = host.with_http_response(201, b"{}");
+    }
+    let shared = GithubShared::default();
+    let plugin = GithubPluginConfig { token: "t".into() };
+    let ctx = Context::new(&host, "/w".into(), "release".into())
+        .with_state(&shared)
+        .with_plugin_config(&plugin);
+    let input = from_json_value(config).expect("valid input");
+    let result = run(&CreateRelease, &ctx, input);
+    (result, host)
+}
+
+fn create_release(c: &mut Criterion) {
+    let items = |first: usize, count: usize| -> Vec<Value> {
+        (first..first + count)
+            .map(|number| json!({ "number": number }))
+            .collect()
+    };
+    let config = json!({
+        "name": "1.0.0",
+        "tag": "v1.0.0",
+        "body": "notes",
+        "label": "released",
+        "pullRequests": items(1, 50),
+        "issues": items(1001, 50),
+    })
+    .to_string();
+
+    let (result, host) = create_release_step(&config, 200);
+    assert!(result.is_success(), "{:?}", result.error_message());
+    assert!(result.warnings().is_empty());
+    assert!(host.logs().is_empty());
+    let requests = host.recorded_requests();
+    assert_eq!(requests.len(), 201);
+    assert_eq!(
+        requests[200].path_with_query,
+        "/repos/o/r/issues/1050/labels"
+    );
+
+    c.bench_function("create_release/hundred_items", |b| {
+        b.iter(|| create_release_step(black_box(&config), 200))
+    });
+
+    let config = json!({
+        "name": "1.0.0",
+        "tag": "v1.0.0",
+        "body": "notes",
+        "pullRequests": items(1, 60),
+        "issues": items(1001, 60),
+    })
+    .to_string();
+
+    let (result, host) = create_release_step(&config, 100);
+    assert!(result.is_success(), "{:?}", result.error_message());
+    assert_eq!(host.recorded_requests().len(), 101);
+    assert!(host.logs().is_empty());
+    assert_eq!(
+        result.warnings(),
+        ["Skipped 20 of 120 related pull requests and issues: \
+          create-release comments on and labels at most 100."]
+    );
+
+    c.bench_function("create_release/over_limit", |b| {
+        b.iter(|| create_release_step(black_box(&config), 100))
+    });
+}
+
+criterion_group!(
+    benches,
+    write_variables,
+    related_items,
+    dated_related_items,
+    create_release
+);
 criterion_main!(benches);
