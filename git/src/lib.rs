@@ -23,3 +23,9 @@ moonlit_plugin! {
     state: GitShared,
     middlewares: [RepoContext, LatestTag, Commits, Tag, Push],
 }
+
+/// What `benches/` calls. The modules stay private; only this feature opens them.
+#[cfg(feature = "bench")]
+pub mod bench {
+    pub use crate::tag::Tag;
+}

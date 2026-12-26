@@ -8,6 +8,10 @@ use crate::api;
 use crate::config::GithubPluginConfig;
 use crate::context::resolve_context;
 
+/// Most pull requests and issues, together, that one run comments on and labels. A label
+/// doubles the requests, and GitHub allows 500 requests that create content in an hour.
+const MAX_ITEMS: usize = 100;
+
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 struct ItemRef {
@@ -110,7 +114,6 @@ impl Middleware for CreateRelease {
         let out_name = created["name"].as_str().unwrap_or(&cfg.name).to_string();
         let out_url = created["html_url"].as_str().unwrap_or("").to_string();
 
-        // Comment + optional label on each related PR/issue (warn-and-continue).
         // Byte-for-byte 1.x `GetReleaseComment` text (no trailing newline).
         let comment = format!(
             ":rocket: **New Release Published!**\n\n\
@@ -118,13 +121,9 @@ impl Middleware for CreateRelease {
              **:bookmark: Link:** [`{}`]({})",
             out_name, out_url
         );
-        let numbers: Vec<i64> = cfg
-            .pull_requests
-            .iter()
-            .chain(cfg.issues.iter())
-            .map(|i| i.number)
-            .collect();
-        for number in numbers {
+        let total = cfg.pull_requests.len() + cfg.issues.len();
+        let items = cfg.pull_requests.iter().chain(&cfg.issues);
+        for ItemRef { number } in items.take(MAX_ITEMS) {
             let cpath = format!(
                 "/repos/{}/{}/issues/{number}/comments",
                 context.owner, context.repo
@@ -143,10 +142,18 @@ impl Middleware for CreateRelease {
             }
         }
 
-        MiddlewareResult::ok(CreateReleaseOutput {
+        let result = MiddlewareResult::ok(CreateReleaseOutput {
             name: out_name,
             url: out_url,
-        })
+        });
+        if total > MAX_ITEMS {
+            return result.with_warning(format!(
+                "Skipped {} of {total} related pull requests and issues: \
+                 create-release comments on and labels at most {MAX_ITEMS}.",
+                total - MAX_ITEMS
+            ));
+        }
+        result
     }
 }
 
@@ -211,6 +218,38 @@ mod tests {
             w.error_message.as_deref(),
             Some("Release body or changelog is required.")
         );
+    }
+
+    #[test]
+    fn a_failed_release_request_fails_the_step_before_any_comment() {
+        for (status, body, expected) in [
+            (422, "taken", "GitHub API request failed (HTTP 422): taken"),
+            (
+                201,
+                "not json",
+                "response json: expected ident at line 1 column 2",
+            ),
+        ] {
+            let host = MockHost::new()
+                .with_process_result(0, vec![origin()])
+                .with_http_response(status, body.as_bytes());
+            let sh = GithubShared::default();
+            let pc = GithubPluginConfig { token: "t".into() };
+            let ctx = base(&host, &sh, &pc);
+            let cfg = CreateReleaseInput {
+                name: "1.0.0".into(),
+                tag: "v1.0.0".into(),
+                body: Some("notes".into()),
+                pull_requests: vec![ItemRef { number: 7 }],
+                ..Default::default()
+            };
+            let w = run(&CreateRelease, &ctx, cfg).into_wit();
+            assert!(!w.successful);
+            assert_eq!(w.error_message.as_deref(), Some(expected));
+            let requests = host.recorded_requests();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(requests[0].path_with_query, "/repos/o/r/releases");
+        }
     }
 
     #[test]
@@ -311,6 +350,162 @@ mod tests {
             cbody["body"],
             ":rocket: **New Release Published!**\n\n:tada: A new version of the project has just been released!\n\n**:bookmark: Link:** [`1.0.0`](https://github.com/o/r/releases/1)"
         );
+    }
+
+    struct Annotated {
+        paths: Vec<String>,
+        warnings: Vec<String>,
+    }
+
+    /// Pull requests start at 1 and issues at 1001. The paths exclude the release itself.
+    fn annotated(pull_requests: i64, issues: i64, label: Option<&str>) -> Annotated {
+        let mut host = MockHost::new()
+            .with_process_result(0, vec![origin()])
+            .with_http_response(201, br#"{"name":"1.0.0","html_url":"u"}"#);
+        for _ in 0..pull_requests + issues {
+            host = host.with_http_response(201, b"{}");
+            if label.is_some() {
+                host = host.with_http_response(201, b"{}");
+            }
+        }
+        let sh = GithubShared::default();
+        let pc = GithubPluginConfig { token: "t".into() };
+        let ctx = base(&host, &sh, &pc);
+        let cfg = CreateReleaseInput {
+            name: "1.0.0".into(),
+            tag: "v1.0.0".into(),
+            body: Some("notes".into()),
+            label: label.map(str::to_string),
+            pull_requests: (1..=pull_requests)
+                .map(|number| ItemRef { number })
+                .collect(),
+            issues: (1001..1001 + issues)
+                .map(|number| ItemRef { number })
+                .collect(),
+            ..Default::default()
+        };
+        let w = run(&CreateRelease, &ctx, cfg).into_wit();
+        assert!(w.successful, "{:?}", w.error_message);
+        assert!(host.logs().is_empty());
+        let requests = host.recorded_requests();
+        assert_eq!(requests[0].path_with_query, "/repos/o/r/releases");
+        Annotated {
+            paths: requests
+                .into_iter()
+                .skip(1)
+                .map(|r| r.path_with_query)
+                .collect(),
+            warnings: w.warnings,
+        }
+    }
+
+    #[test]
+    fn items_over_the_limit_are_skipped_with_a_warning() {
+        let sent = annotated(60, 60, None);
+        let expected: Vec<_> = (1..=60)
+            .chain(1001..=1040)
+            .map(|number| format!("/repos/o/r/issues/{number}/comments"))
+            .collect();
+        assert_eq!(sent.paths, expected);
+        assert_eq!(
+            sent.warnings,
+            ["Skipped 20 of 120 related pull requests and issues: \
+              create-release comments on and labels at most 100."]
+        );
+    }
+
+    #[test]
+    fn pull_requests_alone_can_reach_the_limit() {
+        let sent = annotated(101, 1, Some("released"));
+        assert_eq!(sent.paths.len(), 200);
+        assert_eq!(
+            sent.paths[198..],
+            [
+                "/repos/o/r/issues/100/comments",
+                "/repos/o/r/issues/100/labels"
+            ]
+        );
+        assert_eq!(
+            sent.warnings,
+            ["Skipped 2 of 102 related pull requests and issues: \
+              create-release comments on and labels at most 100."]
+        );
+    }
+
+    #[test]
+    fn exactly_the_limit_gives_no_warning() {
+        let sent = annotated(40, 60, None);
+        assert_eq!(sent.paths.len(), 100);
+        assert!(sent.warnings.is_empty());
+    }
+
+    #[test]
+    fn one_item_over_the_limit_is_skipped_with_a_warning() {
+        let sent = annotated(101, 0, None);
+        assert_eq!(sent.paths.len(), 100);
+        assert_eq!(
+            sent.warnings,
+            ["Skipped 1 of 101 related pull requests and issues: \
+              create-release comments on and labels at most 100."]
+        );
+    }
+
+    #[test]
+    fn a_refused_comment_or_label_is_logged_and_the_step_goes_on() {
+        let host = MockHost::new()
+            .with_process_result(0, vec![origin()]) // resolve_context
+            .with_http_response(201, br#"{"name":"1.0.0","html_url":"u"}"#) // release
+            .with_http_response(422, b"locked") // comment on #7
+            .with_http_response(404, b"gone") // label #7
+            .with_http_response(201, b"{}") // comment on #9
+            .with_http_response(201, b"{}"); // label #9
+        let sh = GithubShared::default();
+        let pc = GithubPluginConfig { token: "t".into() };
+        let ctx = base(&host, &sh, &pc);
+        let cfg = CreateReleaseInput {
+            name: "1.0.0".into(),
+            tag: "v1.0.0".into(),
+            body: Some("notes".into()),
+            label: Some("released".into()),
+            pull_requests: vec![ItemRef { number: 7 }],
+            issues: vec![ItemRef { number: 9 }],
+            ..Default::default()
+        };
+        let w = run(&CreateRelease, &ctx, cfg).into_wit();
+        assert!(w.successful, "{:?}", w.error_message);
+        assert!(w.warnings.is_empty());
+        assert_eq!(
+            host.logs(),
+            [
+                (
+                    LogLevel::Warn,
+                    "Failed to comment on #7: GitHub API request failed (HTTP 422): locked"
+                        .to_string()
+                ),
+                (
+                    LogLevel::Warn,
+                    "Failed to label #7: GitHub API request failed (HTTP 404): gone".to_string()
+                ),
+            ]
+        );
+        let requests = host.recorded_requests();
+        let paths: Vec<_> = requests
+            .iter()
+            .map(|r| r.path_with_query.as_str())
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                "/repos/o/r/releases",
+                "/repos/o/r/issues/7/comments",
+                "/repos/o/r/issues/7/labels",
+                "/repos/o/r/issues/9/comments",
+                "/repos/o/r/issues/9/labels",
+            ]
+        );
+        let labels: serde_json::Value =
+            serde_json::from_slice(requests[4].body.as_deref().unwrap()).unwrap();
+        assert_eq!(labels, json!({ "labels": ["released"] }));
     }
 
     #[test]

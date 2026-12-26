@@ -28,7 +28,7 @@ A program the plugin runs is a native process with the user's own access. The pl
 | `SSH_AUTH_SOCK` | `push` uses an SSH remote and the key is in an SSH agent, or `tag` signs with an SSH key held by the agent. |
 | `GIT_ASKPASS` | `push` over HTTPS gets its password from an askpass program. |
 | `GIT_SSH_COMMAND` | `push` must use a specific `ssh` command. |
-| `GIT_COMMITTER_NAME`, `GIT_COMMITTER_EMAIL` | the identity comes from the environment, not from git config (`tag` needs one to create an annotated tag). |
+| `GIT_COMMITTER_NAME`, `GIT_COMMITTER_EMAIL` | the identity comes from the environment, not from git config (`tag` needs one to create an annotated or signed tag). |
 | `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>`, `GIT_CONFIG_VALUE_<n>` | the CI passes git settings through the environment. List every numbered name you use. |
 | `GNUPGHOME` | `tag` signs with GnuPG and the key ring is not under `$HOME/.gnupg`. |
 | `GH_TOKEN` or `GITHUB_TOKEN` | a `gh` credential helper supplies the HTTPS password. `gh` reads either name; grant the one your CI sets. |
@@ -101,7 +101,11 @@ Creates a tag. An existing tag of the same name is left alone with a warning.
 | Input | Type | Description |
 | --- | --- | --- |
 | `tagName` | string, required | Name of the tag to create (e.g. `v1.2.0`). |
-| `message` | string | Annotation message. When set, creates an annotated tag instead of a lightweight one. |
+| `message` | string | Annotation message. When set, creates an annotated tag instead of a lightweight one. Defaults to the tag name when Git signs every tag. |
+
+Without a `message`, the tag is lightweight and has no signature. If `tag.gpgSign` is true in your Git config, the step creates a signed tag instead, with the tag name as its message. A tag with a `message` is signed under the same setting. Lines of a `message` that start with `#` are kept.
+
+The step fails with Git's own error when Git cannot create or sign the tag.
 
 No output.
 

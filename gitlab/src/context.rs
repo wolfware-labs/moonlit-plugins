@@ -308,4 +308,21 @@ mod tests {
         assert_eq!(c.project_path, "o/r");
         assert_eq!(c.project_id, "o%2Fr");
     }
+
+    #[test]
+    fn only_a_literal_git_suffix_is_cut() {
+        for url in [
+            "https://gitlab.com/me/go-git",
+            "https://gitlab.com/me/go-git.git",
+            "git@gitlab.com:me/go-git",
+            "git@gitlab.com:me/go-git.git",
+        ] {
+            let host = MockHost::new().with_process_result(0, vec![out(url)]);
+            let sh = GitlabShared::default();
+            let cfg = pc("https://gitlab.com");
+            let ctx = ctx_with(&host, &sh, &cfg);
+            let c = resolve_context::<NoOutput>(&ctx).unwrap_or_else(|_| panic!("must resolve"));
+            assert_eq!(c.project_path, "me/go-git", "{url}");
+        }
+    }
 }
