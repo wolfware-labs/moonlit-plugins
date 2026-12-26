@@ -257,3 +257,43 @@ fn moonlit_run_commits_ignores_the_tag_of_an_earlier_latest_tag_step() {
     // The only commit is the one tagged v1.0.0: starting after that tag gives 0.
     git(dir.path(), &["rev-parse", "--verify", "count-1"]);
 }
+
+/// No tag matches, so each expression below must give an empty value, not its own last word.
+#[test]
+fn moonlit_run_reads_no_value_from_a_latest_tag_step_that_finds_no_tag() {
+    let dir = tempdir().unwrap();
+    setup(dir.path());
+    let yaml = format!(
+        "name: demo\n\
+         plugins:\n\
+         \x20 - name: git\n\
+         \x20   url: {url}\n\
+         \x20   permissions:\n\
+         \x20     exec: [git]\n\
+         stages:\n\
+         \x20 release:\n\
+         \x20   - name: tag\n\
+         \x20     run: git.latest-tag\n\
+         \x20     config:\n\
+         \x20       prefix: other-\n\
+         \x20   - name: commits\n\
+         \x20     run: git.commits\n\
+         \x20     config:\n\
+         \x20       sinceSha: $(output:tag:commitSha)\n\
+         \x20       since: $(output:tag:fullName)\n\
+         \x20   - name: mark\n\
+         \x20     run: git.tag\n\
+         \x20     config:\n\
+         \x20       tagName: count-$(output:commits:count)$(output:tag:name)\n",
+        url = git_wasm_url()
+    );
+    fs::write(dir.path().join("release.yml"), yaml).unwrap();
+
+    moonlit()
+        .args(["run", "--output", "plain", "-w"])
+        .arg(dir.path())
+        .assert()
+        .success();
+
+    git(dir.path(), &["rev-parse", "--verify", "count-1"]);
+}

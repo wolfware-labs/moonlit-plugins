@@ -27,16 +27,14 @@ impl Default for LatestTagInput {
     }
 }
 
-/// Output published by `latest-tag`. All fields are absent when no tag matched
-/// (that path returns an empty output with a warning), so each is optional.
+/// Output published by `latest-tag`. Every field is present, and empty when no tag matched:
+/// Moonlit reads a missing or null `$(output:tag:name)` as something else, not as no value.
 #[derive(Serialize, Default, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct LatestTagOutput {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", rename = "fullName")]
-    full_name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", rename = "commitSha")]
-    commit_sha: Option<String>,
+    name: String,
+    full_name: String,
+    commit_sha: String,
 }
 
 #[derive(Default)]
@@ -107,9 +105,9 @@ impl Middleware for LatestTag {
             latest_tag_sha.set(Some(commit_sha.clone()));
 
             return MiddlewareResult::ok(LatestTagOutput {
-                name: Some(name),
-                full_name: Some(full_name),
-                commit_sha: Some(commit_sha),
+                name,
+                full_name,
+                commit_sha,
             });
         }
 
@@ -184,7 +182,7 @@ mod tests {
     }
 
     #[test]
-    fn no_match_warns_and_succeeds_without_outputs() {
+    fn no_match_warns_and_publishes_empty_outputs() {
         let host = MockHost::new()
             .with_process_result(0, vec![out(".git")])
             .with_process_result(0, vec![out("release-candidate zzzz ")]);
@@ -193,7 +191,12 @@ mod tests {
         let result = run(&LatestTag, &ctx, LatestTagInput::default());
         assert!(result.is_success());
         assert_eq!(result.warnings(), &["No matching tags found.".to_string()]);
-        assert!(result.into_wit().output.is_empty());
+        let output: std::collections::HashMap<_, _> =
+            result.into_wit().output.into_iter().collect();
+        let empty = ["name", "fullName", "commitSha"]
+            .map(|key| (key.to_string(), "\"\"".to_string()))
+            .into();
+        assert_eq!(output, empty);
         assert_eq!(shared.latest_tag_sha.get(), None);
     }
 
@@ -259,8 +262,8 @@ mod tests {
     }
 
     /// Runs `latest-tag` over tags given newest first and returns the matched
-    /// `name` and `fullName`, or `None` when no tag matched.
-    fn latest(tags: &[&str], cfg: LatestTagInput) -> Option<(String, String)> {
+    /// `name` and `fullName`, both empty when no tag matched.
+    fn latest(tags: &[&str], cfg: LatestTagInput) -> (String, String) {
         let listing: String = tags.iter().map(|tag| format!("{tag} aaaa \n")).collect();
         let host = MockHost::new()
             .with_process_result(0, vec![out(".git")]) // ensure_repo
@@ -270,11 +273,8 @@ mod tests {
         let w = run(&LatestTag, &ctx, cfg).into_wit();
         assert!(w.successful, "{:?}", w.error_message);
         let map: std::collections::HashMap<_, _> = w.output.into_iter().collect();
-        let text = |key: &str| {
-            map.get(key)
-                .map(|v| serde_json::from_str::<String>(v).unwrap())
-        };
-        text("name").zip(text("fullName"))
+        let text = |key: &str| serde_json::from_str(&map[key]).unwrap();
+        (text("name"), text("fullName"))
     }
 
     fn affixes(prefix: &str, suffix: &str) -> LatestTagInput {
@@ -285,8 +285,8 @@ mod tests {
         }
     }
 
-    fn found(name: &str, full_name: &str) -> Option<(String, String)> {
-        Some((name.to_string(), full_name.to_string()))
+    fn found(name: &str, full_name: &str) -> (String, String) {
+        (name.to_string(), full_name.to_string())
     }
 
     #[test]
@@ -322,7 +322,7 @@ mod tests {
             pattern: "[0-9]+|nightly".to_string(),
             ..affixes("v", "-x")
         };
-        assert_eq!(latest(&["v7", "nightly-x"], cfg()), None);
+        assert_eq!(latest(&["v7", "nightly-x"], cfg()), found("", ""));
         assert_eq!(
             latest(&["v7", "vnightly-x"], cfg()),
             found("nightly", "vnightly-x")

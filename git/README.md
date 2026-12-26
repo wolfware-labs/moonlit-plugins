@@ -79,7 +79,7 @@ A step that looks for a tag and finds none, or fails while looking, clears the S
 | `suffix` | string | Plain text a tag must end with, in any case, stripped from `name`. |
 | `pattern` | string | Regex the tag core (between prefix and suffix) must match. Defaults to a semver `X.Y.Z` pattern. |
 
-Output: `name`, `fullName`, `commitSha`. All are absent, with a warning, when no tag matched.
+Output: `name`, `fullName`, `commitSha`. All three are empty strings, with a warning, when no tag matched. `calculate-version` in the semantic-release plugin reads an empty `baseVersion` as no base version and starts from `initialVersion`.
 
 ## `commits`
 
