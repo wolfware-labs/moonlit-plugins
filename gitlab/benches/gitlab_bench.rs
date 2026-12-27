@@ -142,6 +142,7 @@ fn related_items_step(config: &str, pages: &[Vec<u8>], lookups: usize) -> MockHo
 }
 
 /// 10 commits looked up in 300 merge requests on 3 full pages of the GitLab API.
+/// With no commits, the step publishes three empty lists without a lookup.
 fn related_items(c: &mut Criterion) {
     let pages: Vec<Vec<u8>> = (0..PAGES).map(merge_request_page).collect();
     let commits: Vec<Value> = (0..10)
@@ -155,6 +156,32 @@ fn related_items(c: &mut Criterion) {
 
     c.bench_function("related_items/three_pages", |b| {
         b.iter(|| related_items_step(black_box(&config), black_box(&pages), commits.len()))
+    });
+
+    let empty = json!({ "commits": [] }).to_string();
+    let step = |config: &str| {
+        let host = MockHost::new();
+        let shared = GitlabShared::default();
+        let plugin = GitlabPluginConfig {
+            token: "t".into(),
+            ..Default::default()
+        };
+        let ctx = Context::new(&host, "/w".into(), "related".into())
+            .with_state(&shared)
+            .with_plugin_config(&plugin);
+        let input = from_json_value(config).expect("valid input");
+        run(&RelatedItems, &ctx, input).into_wit()
+    };
+
+    let mut result = step(&empty);
+    assert!(result.successful, "{:?}", result.error_message);
+    result.output.sort_unstable();
+    assert_eq!(
+        result.output,
+        ["issues", "mrs", "prs"].map(|key| (key.to_string(), "[]".to_string()))
+    );
+    c.bench_function("related_items/empty_commits", |b| {
+        b.iter(|| step(black_box(&empty)))
     });
 }
 

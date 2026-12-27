@@ -60,4 +60,4 @@ page of the same listing, at the address built from `baseUrl`. The step fails on
 other next page link. On a self-hosted GitLab, set `baseUrl` in the plugin's `config` to
 the external URL that GitLab is configured with.
 
-The step publishes `mrs`, `prs` (the same list), and `issues`.
+The step publishes `mrs`, `prs` (the same list), and `issues`. A list with nothing in it is published empty.
