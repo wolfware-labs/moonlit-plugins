@@ -77,16 +77,14 @@ struct IssueOut {
     pull_request_number: i64,
 }
 
-/// Output published by `related-items`. Each collection is omitted when empty
-/// (matching the original conditional output). `prs` and `pullRequests` carry the
-/// same PR list (a compatibility alias).
+/// Output published by `related-items`. Every list is present, also when it is empty,
+/// so that a later step can read it. `prs` and `pullRequests` carry the same PR list
+/// (a compatibility alias).
 #[derive(Serialize, Default, schemars::JsonSchema)]
 pub struct RelatedItemsOutput {
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     prs: Vec<PrOut>,
-    #[serde(skip_serializing_if = "Vec::is_empty", rename = "pullRequests")]
+    #[serde(rename = "pullRequests")]
     pull_requests: Vec<PrOut>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     issues: Vec<IssueOut>,
 }
 
@@ -349,14 +347,23 @@ mod tests {
             .with_plugin_config(cfgv)
     }
 
+    /// The output of a run that finds nothing: every list, empty.
+    fn empty_lists() -> std::collections::HashMap<String, String> {
+        ["prs", "pullRequests", "issues"]
+            .map(|list| (list.to_string(), "[]".to_string()))
+            .into()
+    }
+
     #[test]
     fn empty_commits_succeeds_without_http() {
         let host = MockHost::new();
         let shared = GithubShared::default();
         let pc = GithubPluginConfig { token: "t".into() };
         let ctx = ctx_with(&host, &shared, &pc);
-        let r = run(&RelatedItems, &ctx, RelatedItemsInput::default());
-        assert!(r.is_success());
+        let w = run(&RelatedItems, &ctx, RelatedItemsInput::default()).into_wit();
+        assert!(w.successful, "{:?}", w.error_message);
+        let output: std::collections::HashMap<_, _> = w.output.into_iter().collect();
+        assert_eq!(output, empty_lists());
         assert!(host.recorded_requests().is_empty());
     }
 
@@ -376,19 +383,21 @@ mod tests {
         };
         let w = run(&RelatedItems, &ctx, cfg).into_wit();
         assert!(w.successful, "{:?}", w.error_message);
-        assert!(w.output.is_empty());
+        let output: std::collections::HashMap<_, _> = w.output.into_iter().collect();
+        assert_eq!(output, empty_lists());
         assert!(host.recorded_requests().is_empty());
     }
 
     #[test]
     fn keeps_prs_matching_merge_commit_sha_and_emits_alias() {
         let pulls = br#"[
-            {"number":7,"title":"a","body":"","state":"closed","created_at":"2026-02-01T00:00:00Z","updated_at":"x","merged_at":"y","merge_commit_sha":"aaa"},
+            {"number":7,"title":"a","body":"Fixes #42","state":"closed","created_at":"2026-02-01T00:00:00Z","updated_at":"x","merged_at":"y","merge_commit_sha":"aaa"},
             {"number":8,"title":"b","body":"","state":"closed","created_at":"2026-03-01T00:00:00Z","updated_at":"x","merged_at":"y","merge_commit_sha":"zzz"}
         ]"#;
         let host = MockHost::new()
             .with_process_result(0, vec![origin()]) // resolve_context git remote
-            .with_http_response(200, pulls); // pulls (single page)
+            .with_http_response(200, pulls) // pulls (single page)
+            .with_http_response(200, b"{}"); // issue 42, which the step must not request
         let shared = GithubShared::default();
         let pc = GithubPluginConfig { token: "t".into() };
         let ctx = ctx_with(&host, &shared, &pc);
@@ -409,6 +418,9 @@ mod tests {
         assert_eq!(prs[0]["mergeCommitSha"], "aaa");
         // alias identical
         assert_eq!(m["prs"], m["pullRequests"]);
+        // includeIssues is false
+        assert_eq!(m["issues"], "[]");
+        assert_eq!(host.recorded_requests().len(), 1);
     }
 
     #[test]
@@ -479,10 +491,7 @@ mod tests {
         let w = run(&RelatedItems, &ctx, cfg).into_wit();
         assert!(w.successful, "{:?}", w.error_message);
         let m: std::collections::HashMap<_, _> = w.output.into_iter().collect();
-        let prs: Vec<Value> = m
-            .get("prs")
-            .map(|prs| serde_json::from_str(prs).unwrap())
-            .unwrap_or_default();
+        let prs: Vec<Value> = serde_json::from_str(&m["prs"]).unwrap();
         let numbers = prs
             .iter()
             .map(|pr| pr["number"].as_i64().unwrap())
@@ -493,6 +502,31 @@ mod tests {
             .map(|r| r.path_with_query)
             .collect();
         (numbers, paths)
+    }
+
+    #[test]
+    fn a_pull_request_that_closes_no_issue_gives_an_empty_issue_list() {
+        let page = serde_json::to_vec(&[pull(7, "aaa", "2026-02-01T00:00:00Z")]).unwrap();
+        let host = MockHost::new()
+            .with_process_result(0, vec![origin()])
+            .with_http_response(200, &page);
+        let shared = GithubShared::default();
+        let pc = GithubPluginConfig { token: "t".into() };
+        let ctx = ctx_with(&host, &shared, &pc);
+        let cfg = RelatedItemsInput {
+            commits: vec![CommitRef {
+                sha: "aaa".into(),
+                date: None,
+            }],
+            include_pull_requests: true,
+            include_issues: true,
+        };
+        let w = run(&RelatedItems, &ctx, cfg).into_wit();
+        assert!(w.successful, "{:?}", w.error_message);
+        let m: std::collections::HashMap<_, _> = w.output.into_iter().collect();
+        let prs: Value = serde_json::from_str(&m["prs"]).unwrap();
+        assert_eq!(prs[0]["number"], 7);
+        assert_eq!(m.get("issues").map(String::as_str), Some("[]"));
     }
 
     #[test]

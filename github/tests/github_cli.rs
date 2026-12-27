@@ -175,3 +175,40 @@ fn moonlit_run_refuses_a_key_with_a_line_break() {
 
     assert_eq!(fs::read_to_string(&out_file).unwrap(), "");
 }
+
+/// The step finds nothing here, and `create-release` must be able to read its lists. It then
+/// stops at the missing name, before any request.
+#[test]
+fn moonlit_run_hands_empty_related_items_to_create_release() {
+    let dir = tempdir().unwrap();
+    let yaml = format!(
+        "name: demo\n\
+         plugins:\n\
+         \x20 - name: github\n\
+         \x20   url: {url}\n\
+         \x20   config:\n\
+         \x20     token: dummy\n\
+         stages:\n\
+         \x20 release:\n\
+         \x20   - name: related\n\
+         \x20     run: github.related-items\n\
+         \x20     config:\n\
+         \x20       commits: []\n\
+         \x20   - name: publish\n\
+         \x20     run: github.create-release\n\
+         \x20     config:\n\
+         \x20       tag: v1.0.0\n\
+         \x20       body: notes\n\
+         \x20       pullRequests: $(output:related:pullRequests)\n\
+         \x20       issues: $(output:related:issues)\n",
+        url = github_wasm_url()
+    );
+    fs::write(dir.path().join("release.yml"), yaml).unwrap();
+
+    moonlit()
+        .args(["run", "--output", "plain", "-w"])
+        .arg(dir.path())
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("Release name is required."));
+}

@@ -62,7 +62,7 @@ one of those issues, the step can still look it up.
 The pages are read one after the other while the repository is in use. A pull request that
 changes place in the list between two reads can be missing from the result.
 
-Output: `prs`, `pullRequests` (the same list), `issues`.
+Output: `prs`, `pullRequests` (the same list), `issues`. A list with nothing in it is published empty.
 
 ## `create-release`
 
