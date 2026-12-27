@@ -8,6 +8,10 @@ use crate::api;
 use crate::config::GitlabPluginConfig;
 use crate::context::{resolve_context, GitlabContext};
 
+/// Most merge requests and issues, together, that one run comments on and labels. A label
+/// doubles the requests, and GitLab.com allows 60 comments in a minute.
+const MAX_ITEMS: usize = 100;
+
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 struct ItemRef {
@@ -56,7 +60,7 @@ impl Middleware for CreateRelease {
     type Input = CreateReleaseInput;
     type Output = CreateReleaseOutput;
 
-    fn execute(&self, ctx: &Context, cfg: Self::Input) -> MiddlewareResult<Self::Output> {
+    fn execute(&self, ctx: &Context, mut cfg: Self::Input) -> MiddlewareResult<Self::Output> {
         if cfg.name.trim().is_empty() {
             return MiddlewareResult::failure("Release name is required.");
         }
@@ -127,6 +131,9 @@ impl Middleware for CreateRelease {
              **:bookmark: Link:** [`{}`]({})",
             out_name, out_url
         );
+        let total = cfg.merge_requests.len() + cfg.issues.len();
+        cfg.merge_requests.truncate(MAX_ITEMS);
+        cfg.issues.truncate(MAX_ITEMS - cfg.merge_requests.len());
         annotate(
             ctx,
             &api_base,
@@ -150,10 +157,18 @@ impl Middleware for CreateRelease {
             cfg.label.as_deref(),
         );
 
-        MiddlewareResult::ok(CreateReleaseOutput {
+        let result = MiddlewareResult::ok(CreateReleaseOutput {
             name: out_name,
             url: out_url,
-        })
+        });
+        if total > MAX_ITEMS {
+            return result.with_warning(format!(
+                "Skipped {} of {total} related merge requests and issues: \
+                 create-release comments on and labels at most {MAX_ITEMS}.",
+                total - MAX_ITEMS
+            ));
+        }
+        result
     }
 }
 
@@ -527,6 +542,103 @@ mod tests {
         assert_eq!(
             reqs[2].path_with_query,
             "/api/v4/projects/o%2Fr/issues/9?add_labels=released"
+        );
+    }
+
+    struct Annotated {
+        paths: Vec<String>,
+        warnings: Vec<String>,
+    }
+
+    /// Merge requests start at 1 and issues at 1001. The paths exclude the release itself.
+    fn annotated(merge_requests: i64, issues: i64, label: Option<&str>) -> Annotated {
+        let mut host = MockHost::new()
+            .with_process_result(0, vec![origin()])
+            .with_http_response(201, br#"{"name":"1.0.0","_links":{"self":"u"}}"#);
+        for _ in 0..merge_requests + issues {
+            host = host.with_http_response(201, b"{}");
+            if label.is_some() {
+                host = host.with_http_response(200, b"{}");
+            }
+        }
+        let sh = GitlabShared::default();
+        let cfg = pc();
+        let ctx = ctx_with(&host, &sh, &cfg);
+        let config = CreateReleaseInput {
+            name: "1.0.0".into(),
+            tag: "v1.0.0".into(),
+            body: Some("notes".into()),
+            label: label.map(str::to_string),
+            merge_requests: (1..=merge_requests).map(|iid| ItemRef { iid }).collect(),
+            issues: (1001..1001 + issues).map(|iid| ItemRef { iid }).collect(),
+            ..Default::default()
+        };
+        let w = run(&CreateRelease, &ctx, config).into_wit();
+        assert!(w.successful, "{:?}", w.error_message);
+        assert!(host.logs().is_empty());
+        let requests = host.recorded_requests();
+        assert_eq!(
+            requests[0].path_with_query,
+            "/api/v4/projects/o%2Fr/releases"
+        );
+        Annotated {
+            paths: requests
+                .into_iter()
+                .skip(1)
+                .map(|r| r.path_with_query)
+                .collect(),
+            warnings: w.warnings,
+        }
+    }
+
+    #[test]
+    fn items_over_the_limit_are_skipped_with_a_warning() {
+        let sent = annotated(60, 60, None);
+        let expected: Vec<_> = (1..=60)
+            .map(|iid| format!("/api/v4/projects/o%2Fr/merge_requests/{iid}/notes"))
+            .chain((1001..=1040).map(|iid| format!("/api/v4/projects/o%2Fr/issues/{iid}/notes")))
+            .collect();
+        assert_eq!(sent.paths, expected);
+        assert_eq!(
+            sent.warnings,
+            ["Skipped 20 of 120 related merge requests and issues: \
+              create-release comments on and labels at most 100."]
+        );
+    }
+
+    #[test]
+    fn merge_requests_alone_can_reach_the_limit() {
+        let sent = annotated(101, 1, Some("released"));
+        assert_eq!(sent.paths.len(), 200);
+        assert_eq!(
+            sent.paths[198..],
+            [
+                "/api/v4/projects/o%2Fr/merge_requests/100/notes",
+                "/api/v4/projects/o%2Fr/merge_requests/100?add_labels=released"
+            ]
+        );
+        assert_eq!(
+            sent.warnings,
+            ["Skipped 2 of 102 related merge requests and issues: \
+              create-release comments on and labels at most 100."]
+        );
+    }
+
+    #[test]
+    fn exactly_the_limit_gives_no_warning() {
+        let sent = annotated(40, 60, None);
+        assert_eq!(sent.paths.len(), 100);
+        assert!(sent.warnings.is_empty());
+    }
+
+    #[test]
+    fn one_item_over_the_limit_is_skipped_with_a_warning() {
+        let sent = annotated(101, 0, None);
+        assert_eq!(sent.paths.len(), 100);
+        assert_eq!(
+            sent.warnings,
+            ["Skipped 1 of 101 related merge requests and issues: \
+              create-release comments on and labels at most 100."]
         );
     }
 
