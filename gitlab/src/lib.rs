@@ -29,6 +29,7 @@ moonlit_plugin! {
 pub mod bench {
     pub use crate::config::GitlabPluginConfig;
     pub use crate::context::GitlabShared;
+    pub use crate::create_release::CreateRelease;
     pub use crate::related_items::RelatedItems;
     pub use crate::write_variables::WriteVariables;
 }

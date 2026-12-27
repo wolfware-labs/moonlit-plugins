@@ -221,6 +221,7 @@ mod tests {
     use super::*;
     use crate::context::GitlabShared;
     use moonlit_pdk::changelog::Entry;
+    use moonlit_pdk::http::HttpMethod;
     use moonlit_pdk::process::{OutputChunk, StdioStream};
     use moonlit_pdk::testing::{run, MockHost};
 
@@ -283,6 +284,67 @@ mod tests {
             w.error_message.as_deref(),
             Some("Release body or changelog is required.")
         );
+    }
+
+    #[test]
+    fn a_failed_context_lookup_fails_the_step_before_any_request() {
+        let host = MockHost::new().with_process_result(2, vec![]);
+        let sh = GitlabShared::default();
+        let cfg = pc();
+        let ctx = ctx_with(&host, &sh, &cfg);
+        let config = CreateReleaseInput {
+            name: "1.0.0".into(),
+            tag: "v1.0.0".into(),
+            body: Some("notes".into()),
+            ..Default::default()
+        };
+        let w = run(&CreateRelease, &ctx, config).into_wit();
+        assert!(!w.successful);
+        assert_eq!(
+            w.error_message.as_deref(),
+            Some("Remote 'origin' not found.")
+        );
+        let commands = host.recorded_commands();
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0].program, "git");
+        assert_eq!(commands[0].args, ["remote", "get-url", "origin"]);
+        assert!(host.recorded_requests().is_empty());
+    }
+
+    #[test]
+    fn a_failed_release_request_fails_the_step_before_any_comment() {
+        for (status, body, expected) in [
+            (422, "taken", "GitLab API request failed (HTTP 422): taken"),
+            (
+                201,
+                "not json",
+                "response json: expected ident at line 1 column 2",
+            ),
+        ] {
+            let host = MockHost::new()
+                .with_process_result(0, vec![origin()])
+                .with_http_response(status, body.as_bytes());
+            let sh = GitlabShared::default();
+            let cfg = pc();
+            let ctx = ctx_with(&host, &sh, &cfg);
+            let config = CreateReleaseInput {
+                name: "1.0.0".into(),
+                tag: "v1.0.0".into(),
+                body: Some("notes".into()),
+                merge_requests: vec![ItemRef { iid: 7 }],
+                ..Default::default()
+            };
+            let w = run(&CreateRelease, &ctx, config).into_wit();
+            assert!(!w.successful);
+            assert_eq!(w.error_message.as_deref(), Some(expected));
+            let requests = host.recorded_requests();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(requests[0].method, HttpMethod::Post);
+            assert_eq!(
+                requests[0].path_with_query,
+                "/api/v4/projects/o%2Fr/releases"
+            );
+        }
     }
 
     #[test]
@@ -465,6 +527,81 @@ mod tests {
         assert_eq!(
             reqs[2].path_with_query,
             "/api/v4/projects/o%2Fr/issues/9?add_labels=released"
+        );
+    }
+
+    #[test]
+    fn a_refused_comment_or_label_is_logged_and_the_step_goes_on() {
+        let host = MockHost::new()
+            .with_process_result(0, vec![origin()]) // resolve_context
+            .with_http_response(201, br#"{"name":"1.0.0","_links":{"self":"u"}}"#) // release
+            .with_http_response(422, b"locked") // comment on MR 7
+            .with_http_response(404, b"gone") // label MR 7
+            .with_http_response(201, b"{}") // comment on MR 8
+            .with_http_response(200, b"{}") // label MR 8
+            .with_http_response(201, b"{}") // comment on issue 9
+            .with_http_response(200, b"{}"); // label issue 9
+        let sh = GitlabShared::default();
+        let cfg = pc();
+        let ctx = ctx_with(&host, &sh, &cfg);
+        let config = CreateReleaseInput {
+            name: "1.0.0".into(),
+            tag: "v1.0.0".into(),
+            body: Some("notes".into()),
+            label: Some("released".into()),
+            merge_requests: vec![ItemRef { iid: 7 }, ItemRef { iid: 8 }],
+            issues: vec![ItemRef { iid: 9 }],
+            ..Default::default()
+        };
+        let w = run(&CreateRelease, &ctx, config).into_wit();
+        assert!(w.successful, "{:?}", w.error_message);
+        assert!(w.warnings.is_empty());
+        assert_eq!(
+            host.logs(),
+            [
+                (
+                    LogLevel::Warn,
+                    "Failed to comment on merge request 7: GitLab API request failed (HTTP 422): locked"
+                        .to_string()
+                ),
+                (
+                    LogLevel::Warn,
+                    "Failed to label merge request 7: GitLab API request failed (HTTP 404): gone"
+                        .to_string()
+                ),
+            ]
+        );
+        let requests = host.recorded_requests();
+        let sent: Vec<_> = requests
+            .iter()
+            .map(|r| (r.method, r.path_with_query.as_str()))
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                (HttpMethod::Post, "/api/v4/projects/o%2Fr/releases"),
+                (
+                    HttpMethod::Post,
+                    "/api/v4/projects/o%2Fr/merge_requests/7/notes"
+                ),
+                (
+                    HttpMethod::Put,
+                    "/api/v4/projects/o%2Fr/merge_requests/7?add_labels=released"
+                ),
+                (
+                    HttpMethod::Post,
+                    "/api/v4/projects/o%2Fr/merge_requests/8/notes"
+                ),
+                (
+                    HttpMethod::Put,
+                    "/api/v4/projects/o%2Fr/merge_requests/8?add_labels=released"
+                ),
+                (HttpMethod::Post, "/api/v4/projects/o%2Fr/issues/9/notes"),
+                (
+                    HttpMethod::Put,
+                    "/api/v4/projects/o%2Fr/issues/9?add_labels=released"
+                ),
+            ]
         );
     }
 
