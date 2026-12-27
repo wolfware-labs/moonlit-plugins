@@ -120,9 +120,12 @@ repo root or a core working-directory option).
    once that ruleset is active, only the release App may create or change
    `*-v*` tags, and a maintainer would need a temporary bypass.
 
-   The pipeline needs these tags. Without a `<plugin>-v0.1.0` tag,
-   `$(output:tag:name)` resolves to the literal string `name` (a core expression
-   quirk) and the version step fails.
+   The pipeline needs these tags: each one marks the commit its 0.1.0 was built
+   from. Without a `<plugin>-v0.1.0` tag, the first run computes 0.1.0 again
+   (`initialVersion`), skips the push because the registry already has that
+   version, and puts the tag on a later commit. If the pinned git plugin was
+   published before `latest-tag` gave empty outputs, the version step fails
+   instead (`Invalid baseVersion 'name'`).
 
 5. Optional: create GitHub releases for the 0.1.0 tags.
 6. Create the GitHub App with Contents: read & write and Metadata: read, and
