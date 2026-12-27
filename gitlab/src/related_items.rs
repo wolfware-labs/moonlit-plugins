@@ -315,6 +315,32 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_context_lookup_fails_the_step_before_any_request() {
+        let host = MockHost::new().with_process_result(2, vec![]);
+        let sh = GitlabShared::default();
+        let cfg = pc();
+        let ctx = ctx_with(&host, &sh, &cfg);
+        let config = RelatedItemsInput {
+            commits: vec![CommitRef {
+                sha: "aaa".into(),
+                date: None,
+            }],
+            ..Default::default()
+        };
+        let w = run(&RelatedItems, &ctx, config).into_wit();
+        assert!(!w.successful);
+        assert_eq!(
+            w.error_message.as_deref(),
+            Some("Remote 'origin' not found.")
+        );
+        let commands = host.recorded_commands();
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0].program, "git");
+        assert_eq!(commands[0].args, ["remote", "get-url", "origin"]);
+        assert!(host.recorded_requests().is_empty());
+    }
+
+    #[test]
     fn keeps_mrs_matching_merge_commit_sha_and_emits_prs_alias() {
         let mrs = br#"[
             {"iid":7,"title":"a","description":"","state":"merged","created_at":"2026-02-01T00:00:00Z","updated_at":"x","merged_at":"y","merge_commit_sha":"aaa"},

@@ -4,7 +4,9 @@
 use std::hint::black_box;
 
 use criterion::{criterion_group, criterion_main, Criterion};
-use gitlab::bench::{GitlabPluginConfig, GitlabShared, RelatedItems, WriteVariables};
+use gitlab::bench::{
+    CreateRelease, GitlabPluginConfig, GitlabShared, RelatedItems, WriteVariables,
+};
 use moonlit_pdk::prelude::*;
 use moonlit_pdk::process::{OutputChunk, StdioStream};
 use moonlit_pdk::testing::{run, MockHost};
@@ -213,11 +215,103 @@ fn dated_related_items(c: &mut Criterion) {
     });
 }
 
+/// Runs the release step with a reply for the release and one per comment or label.
+fn create_release_step(
+    config: &str,
+    replies: usize,
+) -> (
+    MiddlewareResult<<CreateRelease as Middleware>::Output>,
+    MockHost,
+) {
+    let mut host = MockHost::new()
+        .with_process_result(
+            0,
+            vec![OutputChunk {
+                stream: StdioStream::Stdout,
+                text: "https://gitlab.com/o/r.git".into(),
+            }],
+        )
+        .with_http_response(
+            201,
+            br#"{"name":"1.0.0","_links":{"self":"https://gitlab.com/o/r/-/releases/v1.0.0"}}"#,
+        );
+    for _ in 0..replies {
+        host = host.with_http_response(201, b"{}");
+    }
+    let shared = GitlabShared::default();
+    let plugin = GitlabPluginConfig {
+        token: "t".into(),
+        ..Default::default()
+    };
+    let ctx = Context::new(&host, "/w".into(), "release".into())
+        .with_state(&shared)
+        .with_plugin_config(&plugin);
+    let input = from_json_value(config).expect("valid input");
+    let result = run(&CreateRelease, &ctx, input);
+    (result, host)
+}
+
+fn create_release(c: &mut Criterion) {
+    let items = |first: usize, count: usize| -> Vec<Value> {
+        (first..first + count)
+            .map(|iid| json!({ "iid": iid }))
+            .collect()
+    };
+    let config = json!({
+        "name": "1.0.0",
+        "tag": "v1.0.0",
+        "body": "notes",
+        "label": "released",
+        "mergeRequests": items(1, 50),
+        "issues": items(1001, 50),
+    })
+    .to_string();
+
+    let (result, host) = create_release_step(&config, 200);
+    assert!(result.is_success(), "{:?}", result.error_message());
+    assert!(result.warnings().is_empty());
+    assert!(host.logs().is_empty());
+    let requests = host.recorded_requests();
+    assert_eq!(requests.len(), 201);
+    assert_eq!(
+        requests[200].path_with_query,
+        "/api/v4/projects/o%2Fr/issues/1050?add_labels=released"
+    );
+
+    c.bench_function("create_release/hundred_items", |b| {
+        b.iter(|| create_release_step(black_box(&config), 200))
+    });
+
+    let config = json!({
+        "name": "1.0.0",
+        "tag": "v1.0.0",
+        "body": "notes",
+        "mergeRequests": items(1, 60),
+        "issues": items(1001, 60),
+    })
+    .to_string();
+
+    let (result, host) = create_release_step(&config, 100);
+    assert!(result.is_success(), "{:?}", result.error_message());
+    assert_eq!(host.recorded_requests().len(), 101);
+    assert!(host.logs().is_empty());
+    assert_eq!(
+        result.warnings(),
+        ["Skipped 20 of 120 related merge requests and issues: \
+          create-release comments on and labels at most 100."]
+    );
+
+    c.bench_function("create_release/over_limit", |b| {
+        b.iter(|| create_release_step(black_box(&config), 100))
+    });
+}
+
 criterion_group!(
     benches,
     refused_key,
     file_errors,
     related_items,
-    dated_related_items
+    dated_related_items,
+    create_release
 );
 criterion_main!(benches);

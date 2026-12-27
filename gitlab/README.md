@@ -61,3 +61,28 @@ other next page link. On a self-hosted GitLab, set `baseUrl` in the plugin's `co
 the external URL that GitLab is configured with.
 
 The step publishes `mrs`, `prs` (the same list), and `issues`. A list with nothing in it is published empty.
+
+## `create-release`
+
+Creates a GitLab release, then comments on related merge requests and issues. Supply
+a nonblank `body` or at least one category in `changelog`.
+
+| Input | Type | Description |
+| --- | --- | --- |
+| `name` | string, required | Release name. |
+| `tag` | string, required | Git tag the release points at. |
+| `label` | string | Label to add to each related merge request and issue. |
+| `body` | string | Release description in Markdown. Overrides the rendered changelog. |
+| `changelog` | category[] | Categories to render as the description when `body` is blank or missing. |
+| `draft` | bool | GitLab does not support draft releases. The step logs a warning and ignores this flag when true. Defaults to false. |
+| `prerelease` | bool | Append ` (pre-release)` to the name. Defaults to false. |
+| `mergeRequests` | `{iid}`[] | Merge requests to comment on and label. `pullRequests` is an alias. |
+| `issues` | `{iid}`[] | Issues to comment on and label. |
+
+In both lists, `iid` is the number within the project. `number` is an alias for `iid`.
+
+One run comments on and labels at most 100 items, `mergeRequests` first and then `issues`. The step warns
+about the rest, and the release is published either way. A comment or label that GitLab refuses is logged and
+does not fail the step.
+
+The step publishes `name` and `url`.

@@ -8,6 +8,10 @@ use crate::api;
 use crate::config::GitlabPluginConfig;
 use crate::context::{resolve_context, GitlabContext};
 
+/// Most merge requests and issues, together, that one run comments on and labels. A label
+/// doubles the requests, and GitLab.com allows 60 comments in a minute.
+const MAX_ITEMS: usize = 100;
+
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 struct ItemRef {
@@ -56,7 +60,7 @@ impl Middleware for CreateRelease {
     type Input = CreateReleaseInput;
     type Output = CreateReleaseOutput;
 
-    fn execute(&self, ctx: &Context, cfg: Self::Input) -> MiddlewareResult<Self::Output> {
+    fn execute(&self, ctx: &Context, mut cfg: Self::Input) -> MiddlewareResult<Self::Output> {
         if cfg.name.trim().is_empty() {
             return MiddlewareResult::failure("Release name is required.");
         }
@@ -127,6 +131,9 @@ impl Middleware for CreateRelease {
              **:bookmark: Link:** [`{}`]({})",
             out_name, out_url
         );
+        let total = cfg.merge_requests.len() + cfg.issues.len();
+        cfg.merge_requests.truncate(MAX_ITEMS);
+        cfg.issues.truncate(MAX_ITEMS - cfg.merge_requests.len());
         annotate(
             ctx,
             &api_base,
@@ -150,10 +157,18 @@ impl Middleware for CreateRelease {
             cfg.label.as_deref(),
         );
 
-        MiddlewareResult::ok(CreateReleaseOutput {
+        let result = MiddlewareResult::ok(CreateReleaseOutput {
             name: out_name,
             url: out_url,
-        })
+        });
+        if total > MAX_ITEMS {
+            return result.with_warning(format!(
+                "Skipped {} of {total} related merge requests and issues: \
+                 create-release comments on and labels at most {MAX_ITEMS}.",
+                total - MAX_ITEMS
+            ));
+        }
+        result
     }
 }
 
@@ -221,6 +236,7 @@ mod tests {
     use super::*;
     use crate::context::GitlabShared;
     use moonlit_pdk::changelog::Entry;
+    use moonlit_pdk::http::HttpMethod;
     use moonlit_pdk::process::{OutputChunk, StdioStream};
     use moonlit_pdk::testing::{run, MockHost};
 
@@ -283,6 +299,67 @@ mod tests {
             w.error_message.as_deref(),
             Some("Release body or changelog is required.")
         );
+    }
+
+    #[test]
+    fn a_failed_context_lookup_fails_the_step_before_any_request() {
+        let host = MockHost::new().with_process_result(2, vec![]);
+        let sh = GitlabShared::default();
+        let cfg = pc();
+        let ctx = ctx_with(&host, &sh, &cfg);
+        let config = CreateReleaseInput {
+            name: "1.0.0".into(),
+            tag: "v1.0.0".into(),
+            body: Some("notes".into()),
+            ..Default::default()
+        };
+        let w = run(&CreateRelease, &ctx, config).into_wit();
+        assert!(!w.successful);
+        assert_eq!(
+            w.error_message.as_deref(),
+            Some("Remote 'origin' not found.")
+        );
+        let commands = host.recorded_commands();
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0].program, "git");
+        assert_eq!(commands[0].args, ["remote", "get-url", "origin"]);
+        assert!(host.recorded_requests().is_empty());
+    }
+
+    #[test]
+    fn a_failed_release_request_fails_the_step_before_any_comment() {
+        for (status, body, expected) in [
+            (422, "taken", "GitLab API request failed (HTTP 422): taken"),
+            (
+                201,
+                "not json",
+                "response json: expected ident at line 1 column 2",
+            ),
+        ] {
+            let host = MockHost::new()
+                .with_process_result(0, vec![origin()])
+                .with_http_response(status, body.as_bytes());
+            let sh = GitlabShared::default();
+            let cfg = pc();
+            let ctx = ctx_with(&host, &sh, &cfg);
+            let config = CreateReleaseInput {
+                name: "1.0.0".into(),
+                tag: "v1.0.0".into(),
+                body: Some("notes".into()),
+                merge_requests: vec![ItemRef { iid: 7 }],
+                ..Default::default()
+            };
+            let w = run(&CreateRelease, &ctx, config).into_wit();
+            assert!(!w.successful);
+            assert_eq!(w.error_message.as_deref(), Some(expected));
+            let requests = host.recorded_requests();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(requests[0].method, HttpMethod::Post);
+            assert_eq!(
+                requests[0].path_with_query,
+                "/api/v4/projects/o%2Fr/releases"
+            );
+        }
     }
 
     #[test]
@@ -468,10 +545,190 @@ mod tests {
         );
     }
 
+    struct Annotated {
+        paths: Vec<String>,
+        warnings: Vec<String>,
+    }
+
+    /// Merge requests start at 1 and issues at 1001. The paths exclude the release itself.
+    fn annotated(merge_requests: i64, issues: i64, label: Option<&str>) -> Annotated {
+        let mut host = MockHost::new()
+            .with_process_result(0, vec![origin()])
+            .with_http_response(201, br#"{"name":"1.0.0","_links":{"self":"u"}}"#);
+        for _ in 0..merge_requests + issues {
+            host = host.with_http_response(201, b"{}");
+            if label.is_some() {
+                host = host.with_http_response(200, b"{}");
+            }
+        }
+        let sh = GitlabShared::default();
+        let cfg = pc();
+        let ctx = ctx_with(&host, &sh, &cfg);
+        let config = CreateReleaseInput {
+            name: "1.0.0".into(),
+            tag: "v1.0.0".into(),
+            body: Some("notes".into()),
+            label: label.map(str::to_string),
+            merge_requests: (1..=merge_requests).map(|iid| ItemRef { iid }).collect(),
+            issues: (1001..1001 + issues).map(|iid| ItemRef { iid }).collect(),
+            ..Default::default()
+        };
+        let w = run(&CreateRelease, &ctx, config).into_wit();
+        assert!(w.successful, "{:?}", w.error_message);
+        assert!(host.logs().is_empty());
+        let requests = host.recorded_requests();
+        assert_eq!(
+            requests[0].path_with_query,
+            "/api/v4/projects/o%2Fr/releases"
+        );
+        Annotated {
+            paths: requests
+                .into_iter()
+                .skip(1)
+                .map(|r| r.path_with_query)
+                .collect(),
+            warnings: w.warnings,
+        }
+    }
+
+    #[test]
+    fn items_over_the_limit_are_skipped_with_a_warning() {
+        let sent = annotated(60, 60, None);
+        let expected: Vec<_> = (1..=60)
+            .map(|iid| format!("/api/v4/projects/o%2Fr/merge_requests/{iid}/notes"))
+            .chain((1001..=1040).map(|iid| format!("/api/v4/projects/o%2Fr/issues/{iid}/notes")))
+            .collect();
+        assert_eq!(sent.paths, expected);
+        assert_eq!(
+            sent.warnings,
+            ["Skipped 20 of 120 related merge requests and issues: \
+              create-release comments on and labels at most 100."]
+        );
+    }
+
+    #[test]
+    fn merge_requests_alone_can_reach_the_limit() {
+        let sent = annotated(101, 1, Some("released"));
+        assert_eq!(sent.paths.len(), 200);
+        assert_eq!(
+            sent.paths[198..],
+            [
+                "/api/v4/projects/o%2Fr/merge_requests/100/notes",
+                "/api/v4/projects/o%2Fr/merge_requests/100?add_labels=released"
+            ]
+        );
+        assert_eq!(
+            sent.warnings,
+            ["Skipped 2 of 102 related merge requests and issues: \
+              create-release comments on and labels at most 100."]
+        );
+    }
+
+    #[test]
+    fn exactly_the_limit_gives_no_warning() {
+        let sent = annotated(40, 60, None);
+        assert_eq!(sent.paths.len(), 100);
+        assert!(sent.warnings.is_empty());
+    }
+
+    #[test]
+    fn one_item_over_the_limit_is_skipped_with_a_warning() {
+        let sent = annotated(101, 0, None);
+        assert_eq!(sent.paths.len(), 100);
+        assert_eq!(
+            sent.warnings,
+            ["Skipped 1 of 101 related merge requests and issues: \
+              create-release comments on and labels at most 100."]
+        );
+    }
+
+    #[test]
+    fn a_refused_comment_or_label_is_logged_and_the_step_goes_on() {
+        let host = MockHost::new()
+            .with_process_result(0, vec![origin()]) // resolve_context
+            .with_http_response(201, br#"{"name":"1.0.0","_links":{"self":"u"}}"#) // release
+            .with_http_response(422, b"locked") // comment on MR 7
+            .with_http_response(404, b"gone") // label MR 7
+            .with_http_response(201, b"{}") // comment on MR 8
+            .with_http_response(200, b"{}") // label MR 8
+            .with_http_response(201, b"{}") // comment on issue 9
+            .with_http_response(200, b"{}"); // label issue 9
+        let sh = GitlabShared::default();
+        let cfg = pc();
+        let ctx = ctx_with(&host, &sh, &cfg);
+        let config = CreateReleaseInput {
+            name: "1.0.0".into(),
+            tag: "v1.0.0".into(),
+            body: Some("notes".into()),
+            label: Some("released".into()),
+            merge_requests: vec![ItemRef { iid: 7 }, ItemRef { iid: 8 }],
+            issues: vec![ItemRef { iid: 9 }],
+            ..Default::default()
+        };
+        let w = run(&CreateRelease, &ctx, config).into_wit();
+        assert!(w.successful, "{:?}", w.error_message);
+        assert!(w.warnings.is_empty());
+        assert_eq!(
+            host.logs(),
+            [
+                (
+                    LogLevel::Warn,
+                    "Failed to comment on merge request 7: GitLab API request failed (HTTP 422): locked"
+                        .to_string()
+                ),
+                (
+                    LogLevel::Warn,
+                    "Failed to label merge request 7: GitLab API request failed (HTTP 404): gone"
+                        .to_string()
+                ),
+            ]
+        );
+        let requests = host.recorded_requests();
+        let sent: Vec<_> = requests
+            .iter()
+            .map(|r| (r.method, r.path_with_query.as_str()))
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                (HttpMethod::Post, "/api/v4/projects/o%2Fr/releases"),
+                (
+                    HttpMethod::Post,
+                    "/api/v4/projects/o%2Fr/merge_requests/7/notes"
+                ),
+                (
+                    HttpMethod::Put,
+                    "/api/v4/projects/o%2Fr/merge_requests/7?add_labels=released"
+                ),
+                (
+                    HttpMethod::Post,
+                    "/api/v4/projects/o%2Fr/merge_requests/8/notes"
+                ),
+                (
+                    HttpMethod::Put,
+                    "/api/v4/projects/o%2Fr/merge_requests/8?add_labels=released"
+                ),
+                (HttpMethod::Post, "/api/v4/projects/o%2Fr/issues/9/notes"),
+                (
+                    HttpMethod::Put,
+                    "/api/v4/projects/o%2Fr/issues/9?add_labels=released"
+                ),
+            ]
+        );
+    }
+
     #[test]
     fn item_ref_accepts_number_alias() {
         let r: ItemRef = serde_json::from_str(r#"{"number":5}"#).unwrap();
         assert_eq!(r.iid, 5);
+    }
+
+    #[test]
+    fn pull_requests_alias_is_accepted() {
+        let cfg: CreateReleaseInput =
+            serde_json::from_str(r#"{"pullRequests":[{"iid":7}]}"#).unwrap();
+        let iids: Vec<_> = cfg.merge_requests.iter().map(|r| r.iid).collect();
+        assert_eq!(iids, [7]);
     }
 
     #[test]
