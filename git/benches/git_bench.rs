@@ -21,10 +21,13 @@ struct Call {
 struct Case {
     /// The benchmark's id, `operation/case`.
     name: &'static str,
+    /// The step's configuration, as JSON.
     config: &'static str,
+    /// The `git` commands the step must run, in order, with their scripted replies.
     calls: &'static [Call],
     /// The step's error message; `None` when it succeeds.
     error: Option<&'static str>,
+    /// The warnings the step must return, in order.
     warnings: &'static [&'static str],
     /// The published keys in alphabetical order, each with its JSON text.
     output: &'static [(&'static str, &'static str)],
