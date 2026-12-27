@@ -724,6 +724,14 @@ mod tests {
     }
 
     #[test]
+    fn pull_requests_alias_is_accepted() {
+        let cfg: CreateReleaseInput =
+            serde_json::from_str(r#"{"pullRequests":[{"iid":7}]}"#).unwrap();
+        let iids: Vec<_> = cfg.merge_requests.iter().map(|r| r.iid).collect();
+        assert_eq!(iids, [7]);
+    }
+
+    #[test]
     fn blank_tag_fails_with_exact_message() {
         let host = MockHost::new();
         let sh = GitlabShared::default();
